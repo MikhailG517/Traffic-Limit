@@ -100,10 +100,8 @@ unsafe fn serve() -> u32 {
     let mut refreshed = None;
     let mut limiter: Option<divert::Limiter> = None;
     while !STOP.load(Ordering::Acquire) {
-        if limiter
-            .as_ref()
-            .is_some_and(|l| !l.1.iter().all(divert::Worker::alive))
-        {
+        if let Some(error) = limiter.as_mut().and_then(divert::Limiter::failure) {
+            snap.limit_error = Some(error);
             limiter = None;
         }
         if ConnectNamedPipe(pipe, null_mut()) == 0 && GetLastError() != ERROR_PIPE_CONNECTED {
@@ -120,12 +118,21 @@ unsafe fn serve() -> u32 {
             if ReadFile(pipe, data.as_mut_ptr(), 256, &mut len, null_mut()) != 0 {
                 if let Ok(cmd) = serde_json::from_slice::<Command>(&data[..len as usize]) {
                     match cmd {
-                        Command::Disable => limiter = None,
+                        Command::Disable => {
+                            limiter = None;
+                            snap.limit_error = None;
+                        }
                         Command::Limit(r)
                             if valid_rates(r) && limiter.as_ref().map(|l| l.0) != Some(r) =>
                         {
                             drop(limiter.take());
-                            limiter = divert::Limiter::new(r);
+                            match divert::Limiter::new(r) {
+                                Ok(active) => {
+                                    limiter = Some(active);
+                                    snap.limit_error = None;
+                                }
+                                Err(error) => snap.limit_error = Some(error),
+                            }
                         }
                         _ => {}
                     }

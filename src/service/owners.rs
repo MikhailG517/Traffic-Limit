@@ -136,7 +136,7 @@ impl Monitor {
         });
         Self {
             owners,
-            workers: [f, p],
+            workers: [f.ok(), p.ok()],
         }
     }
     pub fn prepare(&self, snap: &mut Snapshot, refresh: bool) {

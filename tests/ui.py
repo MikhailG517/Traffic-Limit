@@ -64,7 +64,7 @@ with sync_playwright() as pw:
     scales = [1, 3, 7, 12, 24]
     t = int(time.time()) * 1000
     sample = dict(
-        version="1.0.3",
+        version="1.0.4",
         settings=dict(
             traySpeed=True,
             monthlyLimit=300,
@@ -181,7 +181,7 @@ with sync_playwright() as pw:
     assert p.locator("#edges .top").is_hidden()
     p.evaluate("setMaximized(false)")
     assert p.locator("#edges .top").is_visible()
-    assert "1.0.3" in p.locator("#version").inner_text()
+    assert "1.0.4" in p.locator("#version").inner_text()
     p.locator("#traySpeed").click()
     assert not json.loads(p.evaluate("sent.at(-1)"))["traySpeed"]
     p.locator("nav button").nth(3).click()
@@ -192,6 +192,22 @@ with sync_playwright() as pw:
     p.fill("#uploadLimit", "27.5")
     p.press("#uploadLimit", "Enter")
     assert json.loads(p.evaluate("sent.at(-1)"))["uploadLimit"] == 27.5
+    p.click("#enable")
+    enabled = json.loads(p.evaluate("sent.at(-1)"))
+    assert enabled["limitsEnabled"] and enabled["uploadLimit"] == 27.5
+    assert "Включить" in p.locator("#enable").inner_text()
+    sample["settings"] = enabled
+    p.evaluate("m=>receive(m)", sample)
+    assert "Отключить" in p.locator("#enable").inner_text()
+    p.click("#enable")
+    assert not json.loads(p.evaluate("sent.at(-1)"))["limitsEnabled"]
+    sample["settings"]["limitsEnabled"] = False
+    sample["notice"] = (
+        "Лимит не действует. WinDivert, загрузка — ошибка открытия, код Windows 577"
+    )
+    p.evaluate("m=>receive(m)", sample)
+    assert sample.pop("notice") == p.locator("#toast").inner_text()
+    assert "Включить" in p.locator("#enable").inner_text()
     p.locator("nav button").nth(2).click()
     for i, scale in enumerate(scales):
         p.locator("#filters button").nth(i).click()

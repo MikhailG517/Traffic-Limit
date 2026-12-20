@@ -162,3 +162,67 @@ fn version_and_protocol() {
         Command::Read
     );
 }
+
+#[test]
+fn limit_failure_reports_direction_operation_and_code() {
+    let desired = Settings {
+        limits_enabled: true,
+        ..Default::default()
+    };
+    for (direction, label) in [
+        (Direction::Download, "загрузка"),
+        (Direction::Upload, "отдача"),
+    ] {
+        for (failure, detail) in [
+            (DivertFailure::Filter(61), "61"),
+            (DivertFailure::Open(577), "577"),
+            (DivertFailure::Receive(232), "232"),
+            (DivertFailure::Send(1232), "1232"),
+            (DivertFailure::Worker, "потока"),
+        ] {
+            let original = Snapshot {
+                limit_error: Some(LimitError { direction, failure }),
+                ..Default::default()
+            };
+            let reply: Snapshot =
+                serde_json::from_slice(&serde_json::to_vec(&original).unwrap()).unwrap();
+            let reason = reply.limit_mismatch(&desired).unwrap();
+            assert!(
+                reason.contains(label) && reason.contains(detail),
+                "{reason}"
+            );
+            assert!(reply.limit_mismatch(&Settings::default()).is_none());
+        }
+    }
+}
+
+#[test]
+fn limit_confirmation_requires_both_requested_rates() {
+    let desired = Settings {
+        limits_enabled: true,
+        download_limit: 6.25,
+        upload_limit: 1.75,
+        ..Default::default()
+    };
+    let mut reply = Snapshot::default();
+    assert!(reply.limit_mismatch(&desired).is_some());
+    reply.limits = Some([6_250_000, 1_750_000]);
+    assert!(reply.limit_mismatch(&desired).is_none());
+    assert!(reply.limit_mismatch(&Settings::default()).is_some());
+    reply.limits = Some([6_250_000, 1_000_000]);
+    assert!(reply.limit_mismatch(&desired).is_some());
+}
+
+#[test]
+fn older_service_reply_without_error_remains_readable() {
+    let reply: Snapshot =
+        serde_json::from_str(r#"{"epoch":4,"driver":true,"limits":null,"active":{},"apps":{}}"#)
+            .unwrap();
+    assert_eq!(reply.limit_error, None);
+    assert!(reply
+        .limit_mismatch(&Settings {
+            limits_enabled: true,
+            ..Default::default()
+        })
+        .is_some());
+}

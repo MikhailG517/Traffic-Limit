@@ -54,12 +54,28 @@ fn adapters() -> io::Result<(Counters, Vec<String>)> {
     }
 }
 fn request(cmd: &Command) -> io::Result<Snapshot> {
-    let mut pipe = OpenOptions::new()
-        .access_mode(FILE_READ_DATA | FILE_WRITE_DATA)
-        .read(true)
-        .write(true)
-        .security_qos_flags(SECURITY_ANONYMOUS)
-        .open(PIPE)?;
+    // A previous connection may still be closing when settings or window
+    // events arrive back-to-back. Only retry before writing the command.
+    let opening = Instant::now();
+    let mut pipe = loop {
+        match OpenOptions::new()
+            .access_mode(FILE_READ_DATA | FILE_WRITE_DATA)
+            .read(true)
+            .write(true)
+            .security_qos_flags(SECURITY_ANONYMOUS)
+            .open(PIPE)
+        {
+            Ok(pipe) => break pipe,
+            Err(e)
+                if e.raw_os_error()
+                    == Some(windows_sys::Win32::Foundation::ERROR_PIPE_BUSY as i32)
+                    && opening.elapsed() < Duration::from_millis(250) =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => return Err(e),
+        }
+    };
     pipe.write_all(&serde_json::to_vec(cmd)?)?;
     let start = Instant::now();
     loop {
@@ -311,7 +327,7 @@ pub fn run(rx: Receiver<Action>, visible: impl Fn() -> bool, notify: impl Fn(Upd
             set = true;
             notice = "Месячный лимит исчерпан. Запрошена автопауза".into();
         }
-        let command = if set || restore {
+        let mut command = if set || restore {
             if desired.limits_enabled {
                 Command::Limit(desired.rates())
             } else {
@@ -327,29 +343,41 @@ pub fn run(rx: Receiver<Action>, visible: impl Fn() -> bool, notify: impl Fn(Upd
                 && desired.limits_enabled
                 && epoch.is_some_and(|e| e != value.epoch)
             {
-                reply = request(&Command::Limit(desired.rates()));
+                command = Command::Limit(desired.rates());
+                reply = request(&command);
             }
         }
         if online != reply.is_ok() {
             online = reply.is_ok();
-            log(if online {
-                "INFO Служба подключена"
-            } else {
-                "WARN Нет связи со службой"
-            });
+            if online {
+                log("INFO Служба подключена");
+            } else if let Err(e) = &reply {
+                log(&format!("WARN Нет связи со службой — {e}"));
+            }
         }
         let snap = reply.unwrap_or_default();
         let mut live = std::collections::HashMap::new();
         if online {
             restore = false;
             epoch = Some(snap.epoch);
-            if command != Command::Read {
-                if snap.limits != desired.limits_enabled.then(|| desired.rates()) {
-                    notice = "Служба не подтвердила ограничение. Проверьте WinDivert".into();
-                } else if notice.is_empty() {
-                    notice = "Настройки скорости применены".into();
+            if command != Command::Read || (desired.limits_enabled && snap.limits.is_none()) {
+                if let Some(reason) = snap.limit_mismatch(&desired) {
+                    notice = reason;
+                    log(&format!(
+                        "ERROR {notice}, запрос {command:?}, ответ {:?}",
+                        snap.limits
+                    ));
+                } else {
+                    if notice.is_empty() {
+                        notice = "Настройки скорости применены".into();
+                    }
+                    match snap.limits {
+                        Some([down, up]) => log(&format!(
+                            "INFO Лимит включён, загрузка {down} бит/с, отдача {up} бит/с"
+                        )),
+                        None => log("INFO Лимит выключен"),
+                    }
                 }
-                log(&format!("INFO Лимиты {:?}", snap.limits));
             }
             desired.limits_enabled = snap.limits.is_some();
             if let Some([down, up]) = snap.limits {

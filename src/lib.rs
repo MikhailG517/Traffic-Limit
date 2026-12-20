@@ -172,14 +172,72 @@ impl Baseline {
         result
     }
 }
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Direction {
+    Download,
+    Upload,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum DivertFailure {
+    Filter(u32),
+    Open(u32),
+    Receive(u32),
+    Send(u32),
+    Worker,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LimitError {
+    pub direction: Direction,
+    pub failure: DivertFailure,
+}
+
+impl std::fmt::Display for LimitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let direction = match self.direction {
+            Direction::Download => "загрузка",
+            Direction::Upload => "отдача",
+        };
+        write!(f, "WinDivert, {direction} — ")?;
+        match self.failure {
+            DivertFailure::Filter(pos) => write!(f, "ошибка фильтра в позиции {pos}"),
+            DivertFailure::Open(code) => write!(f, "ошибка открытия, код Windows {code}"),
+            DivertFailure::Receive(code) => write!(f, "ошибка приёма, код Windows {code}"),
+            DivertFailure::Send(code) => write!(f, "ошибка отправки, код Windows {code}"),
+            DivertFailure::Worker => write!(f, "сбой потока обработки"),
+        }
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub struct Snapshot {
     pub epoch: u64,
     pub driver: bool,
     pub limits: Option<[u64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_error: Option<LimitError>,
     pub apps: Counters,
     pub active: HashMap<String, (u32, u32)>,
 }
+impl Snapshot {
+    pub fn limit_mismatch(&self, desired: &Settings) -> Option<String> {
+        if self.limits == desired.limits_enabled.then(|| desired.rates()) {
+            return None;
+        }
+        Some(match (self.limits, self.limit_error) {
+            (None, Some(error)) => format!("Лимит не действует. {error}"),
+            (None, None) => {
+                "Служба не включила лимит. Проверьте, что приложение и служба обновлены".to_string()
+            }
+            (Some(_), _) if desired.limits_enabled => {
+                "Служба не применила запрошенные скорости".to_string()
+            }
+            _ => "Служба не отключила ограничение".to_string(),
+        })
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub enum Command {
     Read,

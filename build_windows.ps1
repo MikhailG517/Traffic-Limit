@@ -8,7 +8,13 @@ $version = (Get-Content Cargo.toml | Select-String '^version = "([^"]+)"').Match
 if ($version -notmatch '^\d{1,2}\.\d{1,2}\.\d{1,2}$') { throw 'Invalid version' }
 $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
 if (!(Test-Path $compiler)) { $compiler = (Get-Command makensis.exe).Source }
-Invoke-BuildTool cargo @('test','--locked')
+$originalPath = $env:PATH
+try {
+    $env:PATH = "$PSScriptRoot\third_party\WinDivert\x64;$originalPath"
+    Invoke-BuildTool cargo @('test','--locked')
+} finally {
+    $env:PATH = $originalPath
+}
 Invoke-BuildTool cargo @('build','--release','--locked','--target','x86_64-pc-windows-msvc')
 New-Item -ItemType Directory -Force build,dist | Out-Null
 foreach ($bin in 'traffic_limit','TrafficLimitService') {
