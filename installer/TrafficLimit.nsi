@@ -27,25 +27,6 @@ VIAddVersionKey "LegalCopyright" "Traffic Limit"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "Russian"
 
-Function .onInit
-  ${IfNot} ${IsNativeAMD64}
-    MessageBox MB_ICONSTOP "Нужна Windows 11 x64."
-    Abort
-  ${EndIf}
-  SetRegView 64
-  StrCpy $INSTDIR "$PROGRAMFILES64\Traffic Limit"
-  IfFileExists "$INSTDIR\unins000.exe" 0 done
-    MessageBox MB_YESNO|MB_ICONQUESTION "Обнаружен Traffic Limit 1.0.0. Запустить мастер удаления прежней версии? Данные профиля будут сохранены." IDYES removeOld
-    Abort
-  removeOld:
-    ExecWait '"$INSTDIR\unins000.exe" /NORESTART' $0
-    Sleep 1000
-    IfFileExists "$INSTDIR\unins000.exe" 0 done
-    MessageBox MB_ICONSTOP "Прежняя версия всё ещё установлена. Завершите её удаление перед обновлением."
-    Abort
-  done:
-FunctionEnd
-
 ; 1.0.1 and later handle WM_APP + 13 by saving state and leaving the
 ; message loop. WM_CLOSE and the title bar X intentionally hide to tray.
 !define TL_EXIT 0x800D
@@ -150,7 +131,10 @@ Section "Traffic Limit и служба" Core
     SetErrorLevel 1
     Abort
   ${EndIf}
+  ClearErrors
   CreateShortcut "$SMPROGRAMS\Traffic Limit.lnk" "$INSTDIR\traffic_limit.exe" "--show"
+  IfErrors 0 +2
+    Abort "Не удалось создать ярлык Traffic Limit."
 SectionEnd
 Section "Ярлык на рабочем столе" Desktop
   SetShellVarContext all
@@ -165,10 +149,71 @@ Section -Finish
   ${EndIf}
 SectionEnd
 
+Function .onInit
+  ${IfNot} ${IsNativeAMD64}
+    MessageBox MB_ICONSTOP "Нужна Windows 11 x64."
+    Abort
+  ${EndIf}
+  SetRegView 64
+  StrCpy $INSTDIR "$PROGRAMFILES64\Traffic Limit"
+  IfFileExists "$INSTDIR\unins000.exe" 0 done
+    MessageBox MB_YESNO|MB_ICONQUESTION "Обнаружен Traffic Limit 1.0.0. Запустить мастер удаления прежней версии? Данные профиля будут сохранены." IDYES removeOld
+    Abort
+  removeOld:
+    ExecWait '"$INSTDIR\unins000.exe" /NORESTART' $0
+    Sleep 1000
+    IfFileExists "$INSTDIR\unins000.exe" 0 done
+    MessageBox MB_ICONSTOP "Прежняя версия всё ещё установлена. Завершите её удаление перед обновлением."
+    Abort
+  done:
+    ; Preserve opt-outs on upgrade. The user can still change either choice.
+    ReadRegStr $0 HKLM "${ROOT}" "DisplayVersion"
+    ${If} $0 != ""
+      ReadRegStr $0 HKCU "${RUN}" "TrafficLimit"
+      ${If} $0 == ""
+        !insertmacro UnselectSection ${Startup}
+      ${EndIf}
+      SetShellVarContext all
+      IfFileExists "$DESKTOP\Traffic Limit.lnk" +2 0
+        SectionSetFlags ${Desktop} 0
+    ${EndIf}
+FunctionEnd
+
+; Launch through the interactive shell after Finish. The shared shortcut
+; supplies --show even when startup with Windows is disabled.
+Function .onInstSuccess
+  IfSilent done
+  SetShellVarContext all
+  ClearErrors
+  Exec '"$WINDIR\explorer.exe" "$SMPROGRAMS\Traffic Limit.lnk"'
+  IfErrors launchError
+  StrCpy $0 60
+  waitWindow:
+    FindWindow $1 "TrafficLimit.Rust.Window"
+    StrCmp $1 0 0 done
+    Sleep 100
+    IntOp $0 $0 - 1
+    IntCmp $0 0 launchError launchError waitWindow
+  launchError:
+    MessageBox MB_ICONEXCLAMATION "Установка завершена. Открыть Traffic Limit автоматически не удалось. Используйте ярлык в меню «Пуск»."
+  done:
+FunctionEnd
+
 Section "Uninstall"
   SetShellVarContext all
   SetRegView 64
   !insertmacro StopService
+  IfFileExists "$INSTDIR\traffic_limit.exe" 0 cleaned
+  cleanup:
+    ClearErrors
+    ExecWait '"$INSTDIR\traffic_limit.exe" --remove-firewall-rules' $0
+    IfErrors failed
+    StrCmp $0 0 cleaned
+  failed:
+    MessageBox MB_ABORTRETRYIGNORE|MB_ICONEXCLAMATION "Не удалось удалить сетевые правила Traffic Limit. Если продолжить, их придётся удалить вручную в брандмауэре Windows." /SD IDABORT IDRETRY cleanup IDIGNORE cleaned
+    SetErrorLevel 1
+    Abort
+  cleaned:
   nsExec::Exec '"$SYSDIR\sc.exe" delete TrafficLimitService'
   Pop $0
   DeleteRegKey HKLM "${ROOT}"

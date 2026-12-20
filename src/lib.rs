@@ -1,3 +1,4 @@
+pub mod block;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};

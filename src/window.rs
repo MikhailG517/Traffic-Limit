@@ -27,6 +27,7 @@ const UPDATE: u32 = WM_APP + 11;
 // Installer protocol since 1.0.1. WM_CLOSE only hides the window.
 const QUIT: u32 = WM_APP + 13;
 const SHOW: u32 = WM_APP + 12;
+const RULES: u32 = WM_APP + 15;
 const FRAME: u32 = WM_APP + 14;
 static TX: OnceLock<mpsc::Sender<Action>> = OnceLock::new();
 thread_local! {
@@ -392,6 +393,12 @@ pub fn run() {
         let _ = TX.set(tx);
         let (updates, inbox) = mpsc::channel();
         let id = h as isize;
+        let (responses, replies) = mpsc::channel();
+        let firewall = crate::firewall::start(id, move |payload| {
+            if responses.send(payload).is_ok() {
+                PostMessageW(id as HWND, RULES, 0, 0);
+            }
+        });
         let _ = std::fs::create_dir_all(monitor::folder());
         let data = std::env::var_os("LOCALAPPDATA")
             .map(std::path::PathBuf::from)
@@ -439,6 +446,9 @@ pub fn run() {
                 cmd if cmd.starts_with("frame:") => window_command(id as HWND, &cmd[6..]),
                 "quit" => {
                     PostMessageW(id as HWND, QUIT, 0, 0);
+                }
+                cmd if cmd.starts_with("firewall:") => {
+                    let _ = firewall.try_send(cmd[9..].to_string());
                 }
                 "reset" => send(Action::Reset),
                 "export" => send(Action::Export),
@@ -489,7 +499,16 @@ pub fn run() {
         });
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if msg.message == UPDATE && msg.hwnd == h {
+            if msg.message == RULES && msg.hwnd == h {
+                if let Ok(data) = replies.try_recv() {
+                    VIEW.with_borrow(|v| {
+                        if let Some(view) = v {
+                            let _ =
+                                view.evaluate_script(&format!("window.firewallResult?.({data})"));
+                        }
+                    });
+                }
+            } else if msg.message == UPDATE && msg.hwnd == h {
                 if let Ok(u) = inbox.try_recv() {
                     if !tray(h, NIM_MODIFY, Some(&u)) {
                         tray(h, NIM_ADD, Some(&u));

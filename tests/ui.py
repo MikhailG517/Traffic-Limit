@@ -64,7 +64,7 @@ with sync_playwright() as pw:
     scales = [1, 3, 7, 12, 24]
     t = int(time.time()) * 1000
     sample = dict(
-        version="1.0.4",
+        version="1.0.5",
         settings=dict(
             traySpeed=True,
             monthlyLimit=300,
@@ -139,6 +139,9 @@ with sync_playwright() as pw:
         p.set_viewport_size(dict(width=w, height=h))
         for i in range(5):
             p.locator("nav button").nth(i).click()
+            if i == 2:
+                assert p.evaluate("sent.at(-1)") == 'firewall:{"op":"list"}'
+                p.evaluate("firewallResult({rules:[]})")
             assert p.locator("h1").inner_text() in [
                 "Обзор",
                 "Графики",
@@ -181,7 +184,7 @@ with sync_playwright() as pw:
     assert p.locator("#edges .top").is_hidden()
     p.evaluate("setMaximized(false)")
     assert p.locator("#edges .top").is_visible()
-    assert "1.0.4" in p.locator("#version").inner_text()
+    assert "1.0.5" in p.locator("#version").inner_text()
     p.locator("#traySpeed").click()
     assert not json.loads(p.evaluate("sent.at(-1)"))["traySpeed"]
     p.locator("nav button").nth(3).click()
@@ -209,6 +212,67 @@ with sync_playwright() as pw:
     assert sample.pop("notice") == p.locator("#toast").inner_text()
     assert "Включить" in p.locator("#enable").inner_text()
     p.locator("nav button").nth(2).click()
+
+    # Synthetic Windows adapter. Only native indices cross back for mutations.
+    def fw(op, **kwargs):
+        assert json.loads(p.evaluate("sent.at(-1).slice(9)")) == dict(op=op, **kwargs)
+
+    def reply(**data):
+        p.evaluate("d=>firewallResult(d)", data)
+
+    fw("list")
+    reply(rules=[])
+    assert p.locator("#blockApp").is_disabled()
+    p.locator("#rows .row").first.click()
+    p.keyboard.press("ArrowDown")
+    p.evaluate("m=>receive(m)", sample)
+    assert "Telegram.exe" in p.locator("#rows [aria-selected=true]").inner_text()
+    p.keyboard.press("ArrowUp")
+    assert "chrome.exe" in p.locator("#rows [aria-selected=true]").inner_text()
+    if os.getenv("PREVIEW"):
+        p.wait_for_timeout(450)
+        p.locator("#toast").wait_for(state="hidden")
+        p.screenshot(path=f"{os.environ['PREVIEW']}/selected.png")
+    p.click("#blockApp")
+    fw("select", name="chrome.exe")
+    paths = [r"C:\Программы\chrome.exe", r"D:\Chrome & Co\chrome.exe"]
+    reply(name="chrome.exe", paths=paths, rules=[])
+    assert p.locator("#ruleItems button").count() == 2
+    if os.getenv("PREVIEW"):
+        p.screenshot(path=f"{os.environ['PREVIEW']}/dialog.png")
+    p.locator("#ruleItems button").last.click()
+    fw("block", index=1)
+    assert p.locator("#ruleItems button").last.is_disabled()
+    rules = [[r"C:\apps\alt.exe", True], [paths[1], True]]
+    reply(
+        name="chrome.exe",
+        paths=paths,
+        rules=rules,
+        message="Правила блокировки добавлены",
+    )
+    assert p.locator("#ruleItems button").first.inner_text() == "Разблокировать"
+    p.click("#closeRules")
+    p.fill("#search", "Закрыто")
+    assert p.locator("#blockApp").is_disabled()
+    p.locator("#rows .row").first.click()
+    p.click("#blockApp")
+    fw("select", name="Закрыто.exe")
+    reply(name="Закрыто.exe", paths=[], rules=rules)
+    p.click("#browse")
+    fw("browse")
+    reply(name="Закрыто.exe", paths=[r"C:\Закрыто.exe"], rules=rules)
+    p.click("#closeRules")
+    p.fill("#search", "")
+    p.evaluate("m=>receive({...m,apps:[],online:false})", sample)
+    p.click("#allRules")
+    fw("list")
+    reply(rules=rules)
+    p.locator("#ruleItems button").last.click()
+    fw("unblock", index=1)
+    reply(rules=rules[:1])
+    assert p.locator("#ruleItems button").count() == 1
+    p.click("#closeRules")
+    p.evaluate("m=>receive(m)", sample)
     for i, scale in enumerate(scales):
         p.locator("#filters button").nth(i).click()
         assert p.locator("#rows .row").count() == 8

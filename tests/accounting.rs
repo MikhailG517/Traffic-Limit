@@ -226,3 +226,68 @@ fn older_service_reply_without_error_remains_readable() {
         })
         .is_some());
 }
+
+#[test]
+fn network_block_requires_literal_local_executable() {
+    for s in [
+        r"foo.exe",
+        r"C:\a\..\foo.exe",
+        r"\\remote\app.exe",
+        r"C:\a\*.exe",
+        r"C:\%TEMP%\foo.exe",
+        r"C:\a.exe:other.exe",
+        r"C:\a\bar.sys",
+        r#"C:\a" --other.exe"#,
+        "C:\\\n.exe",
+        "C:\\\u{202e}foo.exe",
+        "System",
+    ] {
+        assert!(!block::valid_path(s), "{s}");
+    }
+    assert!(block::same_name(
+        r"C:\Мои файлы & (x86)\Клиент.EXE",
+        "клиент.exe"
+    ));
+    assert!(!block::same_name(r"C:\a\Клиент.exe", "other.exe"));
+}
+
+#[test]
+fn firewall_ownership_distinguishes_copies_and_directions() {
+    let path = r"C:\one\App.exe";
+    let rule = block::rule_name(path, true);
+    assert!(block::owned(r"c:\ONE\app.exe", true, &rule, block::OWNER));
+    assert!(!block::owned(r"C:\two\App.exe", true, &rule, block::OWNER));
+    assert!(!block::owned(path, false, &rule, block::OWNER));
+    assert!(!block::owned(path, true, &rule, "someone else"));
+}
+
+#[test]
+fn firewall_aborted_pair_keeps_preexisting_rules() {
+    for first in [false, true] {
+        let mut removed = vec![];
+        let result = block::install_pair(
+            [first, false],
+            |out| if out { Err("failed") } else { Ok(()) },
+            |out| removed.push(out),
+        );
+        assert_eq!(result, Err("failed"));
+        assert_eq!(removed, if first { vec![] } else { vec![false] });
+    }
+}
+#[test]
+fn firewall_pair_is_idempotent() {
+    for existing in [[false, false], [true, true], [false, true], [true, false]] {
+        let mut after = existing;
+        block::install_pair(
+            existing,
+            |out| {
+                assert!(!after[out as usize]);
+                after[out as usize] = true;
+                Ok::<_, ()>(())
+            },
+            |_| panic!(),
+        )
+        .unwrap();
+        assert_eq!(after, [true, true]);
+    }
+}

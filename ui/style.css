@@ -1049,7 +1049,11 @@ dialog p {
 .actions {
   justify-content: flex-end;
 }
+body:has(#applications:not([hidden])) #toast {
+  bottom: 86px;
+}
 #toast {
+  pointer-events: none;
   position: fixed;
   bottom: 18px;
   left: 50%;
@@ -1304,5 +1308,69 @@ dialog p {
   }
   .row {
     font-size: 12px;
+  }
+}
+
+#rows .row {
+  cursor: pointer;
+  border-radius: 10px;
+  padding-inline: 6px;
+}
+#rows .row:hover {
+  background: #5b8cff12;
+}
+#rows .row[aria-selected="true"] {
+  background: #5b8cff28;
+  box-shadow: inset 3px 0 var(--blue);
+}
+#rows .row:focus-visible {
+  outline: 1px solid var(--blue);
+  outline-offset: -1px;
+}
+.foot button {
+  font-size: 12px;
+  padding: 8px 13px;
+  border-radius: 11px;
+}
+.foot .actions {
+  gap: 8px;
+}
+#ruleDialog {
+  width: min(600px, 90vw);
+  overflow-wrap: anywhere;
+}
+#ruleDialog p {
+  font-size: 13px;
+  margin: 12px 0;
+  color: var(--muted);
+}
+#ruleItems {
+  max-height: 38vh;
+  overflow: auto;
+}
+.rule {
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+.rule div {
+  user-select: text;
+  min-width: 0;
+}
+.rule small {
+  display: block;
+  margin-bottom: 4px;
+}
+.rule button {
+  padding: 9px 12px;
+}
+@media (max-width: 980px) {
+  .foot {
+    gap: 4px;
+    font-size: 10px;
+  }
+  .foot button {
+    padding: 7px 8px;
+    font-size: 11px;
   }
 }

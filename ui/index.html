@@ -33,9 +33,9 @@
 <div class="line"><div class="figures" id="amount"></div><div class="legend"></div></div><div id="volume" class="canvas"></div></article>
 </section>
 <section hidden id="applications">
-<div class="line tools"><div class="group" id="filters"></div><input id="search" type="search" placeholder="Поиск приложения" aria-label="Поиск приложения"></div>
-<article class="card list"><div class="row heading" id="head"></div><div id="rows"></div>
-<div class="line foot"><span id="count"></span><b id="total"></b></div></article>
+<div class="line tools"><div class="group" id="filters"></div><input id="search" type="search" placeholder="Поиск" aria-label="Поиск приложения"></div>
+<article class="card list"><div class="row heading" id="head"></div><div id="rows" role="listbox" aria-label="Приложения"></div>
+<div class="line foot"><span id="count"></span><div class="actions"><button id="allRules">Блокировки</button><button id="blockApp" class="primary" disabled>Заблокировать</button></div><b id="total"></b></div></article>
 </section>
 <section hidden id="limits">
 <form id="limitsForm">
@@ -56,6 +56,12 @@
 </section>
 </main>
 <div id="edges"></div>
+<dialog id="ruleDialog" aria-labelledby="ruleTitle">
+<h2 id="ruleTitle">Блокировки</h2>
+<p>Брандмауэр Windows ограничит входящие и исходящие соединения, включая локальную сеть, для всех пользователей этого ПК. Правила сохранятся после выхода из Traffic Limit. Для изменений нужны права администратора.</p>
+<div id="ruleItems"></div><p role="status" id="ruleStatus"></p>
+<div class="actions"><button id="browse" hidden>Выбрать EXE…</button><button id="closeRules" autofocus>Закрыть</button></div>
+</dialog>
 <dialog id="confirm"><h2>Сбросить статистику?</h2><p>История всех приложений, графики и счётчики будут очищены. Отменить это действие нельзя.</p><div class="actions"><button id="cancel">Отмена</button><button id="erase" class="danger">Сбросить</button></div></dialog>
 <div id="toast" role="status" hidden></div>
 <script>

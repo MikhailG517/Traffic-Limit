@@ -188,6 +188,7 @@ document
   );
 function navigate(i) {
   page = i;
+  if (i === 2) firewall({ op: "list" });
   document.querySelector("nav").style.setProperty("--index", i);
   document.querySelector("h1").textContent = pages[i];
   document
@@ -562,6 +563,129 @@ function graphs() {
 $("search").oninput = () => {
   if (model) applications();
 };
+let selected = "",
+  pending = false,
+  rules = [],
+  ruleName = "",
+  paths = [];
+const isExe = (name) => /\.exe$/i.test(name);
+const file = (path) => path.split("\\").pop().toLowerCase();
+const hasRule = (name) =>
+  rules.some(([path]) => file(path) === name.toLowerCase());
+
+function buttons() {
+  $("blockApp").disabled = pending || !isExe(selected);
+  $("blockApp").textContent = hasRule(selected)
+    ? "Блокировка…"
+    : "Заблокировать";
+  $("blockApp").title = selected
+    ? isExe(selected)
+      ? "Управление доступом к сети для " + selected
+      : "Для блокировки нужен файл EXE"
+    : "Выберите приложение в списке";
+  $("allRules").textContent =
+    "Блокировки" + (rules.length ? " · " + rules.length : "");
+  $("allRules").disabled = pending;
+}
+function firewall(request) {
+  if (pending) return;
+  pending = true;
+  buttons();
+  $("ruleStatus").textContent =
+    request.op === "list" || request.op === "select"
+      ? "Проверяем правила…"
+      : "Ожидание подтверждения…";
+  $("ruleDialog")
+    .querySelectorAll("button:not(#closeRules)")
+    .forEach((b) => (b.disabled = true));
+  send("firewall:" + JSON.stringify(request));
+}
+function openRules(name) {
+  $("ruleItems").replaceChildren();
+  $("browse").hidden = true;
+  $("ruleTitle").textContent = name || "Блокировки";
+  $("ruleDialog").showModal();
+  firewall(name ? { op: "select", name } : { op: "list" });
+}
+$("blockApp").onclick = () => openRules(selected);
+$("allRules").onclick = () => openRules("");
+$("closeRules").onclick = () => $("ruleDialog").close();
+$("browse").onclick = () => firewall({ op: "browse" });
+
+window.firewallResult = (result) => {
+  pending = false;
+  rules = result.rules || [];
+  paths = result.paths || [];
+  ruleName = result.name || "";
+  buttons();
+  if (page === 2 && model) applications();
+  $("ruleStatus").textContent = result.error || result.message || "";
+  const list = $("ruleItems");
+  list.replaceChildren();
+  $("browse").hidden = !!result.error || !ruleName;
+  $("browse").disabled = false;
+  if (result.error) return;
+  function entry(path, index, block, complete) {
+    const row = document.createElement("div");
+    row.className = "line rule";
+    const text = document.createElement("div");
+    const status = document.createElement("small");
+    status.textContent = block
+      ? "Выберите файл для блокировки"
+      : complete
+        ? "Блокировка установлена"
+        : "Неполная блокировка";
+    text.append(status, document.createTextNode(path));
+    const action = document.createElement("button");
+    action.textContent = block ? "Заблокировать" : "Разблокировать";
+    action.className = block ? "danger" : "";
+    action.onclick = () => firewall({ op: block ? "block" : "unblock", index });
+    row.append(text, action);
+    list.append(row);
+  }
+  rules.forEach(([path, complete], i) => {
+    if (!ruleName || file(path) === ruleName.toLowerCase())
+      entry(path, i, false, complete);
+  });
+  paths.forEach((path, i) => {
+    if (!rules.some(([p]) => p.toLowerCase() === path.toLowerCase()))
+      entry(path, i, true);
+  });
+  if (!list.childElementCount)
+    list.textContent = ruleName
+      ? "Программа не запущена или её путь недоступен. Выберите EXE вручную."
+      : "Нет правил Traffic Limit";
+};
+
+function choose(row) {
+  selected = row.dataset.name;
+  for (const item of $("rows").querySelectorAll(".row")) {
+    item.setAttribute("aria-selected", item === row);
+    item.tabIndex = item === row ? 0 : -1;
+  }
+  row.focus({ preventScroll: true });
+  buttons();
+}
+$("rows").onclick = (e) => {
+  const row = e.target.closest(".row");
+  if (row) choose(row);
+};
+$("rows").onkeydown = (e) => {
+  const row = e.target.closest(".row");
+  if (!row) return;
+  const next = {
+    ArrowDown: row.nextElementSibling,
+    ArrowUp: row.previousElementSibling,
+    Enter: row,
+    " ": row,
+  }[e.key];
+  if (next) {
+    e.preventDefault();
+    choose(next);
+    next.scrollIntoView({ block: "nearest" });
+  }
+};
+
 function applications() {
   const q = $("search").value.toLowerCase().trim();
   const items = model.apps
@@ -602,9 +726,12 @@ function applications() {
         applications();
       }),
   );
+  if (!items.some((x) => x.name === selected)) selected = "";
+  buttons();
+  const focus = $("rows").contains(document.activeElement);
   $("rows").innerHTML =
     items
-      .map(({ name, meta, fields: f }) => {
+      .map(({ name, meta, fields: f }, i) => {
         const color = [
           "#5b8cff",
           "#22d3ee",
@@ -621,7 +748,8 @@ function applications() {
               : "Нет соединений";
         const live = model.online && model.driver && period !== 2 && meta;
         return (
-          '<div class="row"><div class="app" style="--c:' +
+          `<div class="row" role="option" data-name="${esc(name)}" tabindex="${(selected ? selected === name : i === 0) ? 0 : -1}" aria-selected="${selected === name}">` +
+          '<div class="app" style="--c:' +
           color +
           '"><div class="avatar">' +
           esc(name[0]?.toUpperCase() || "?") +
@@ -630,7 +758,7 @@ function applications() {
           '">' +
           esc(name) +
           "<small>" +
-          info +
+          (hasRule(name) ? "Есть блокировка" : info) +
           '<span class="share"><i style="width:' +
           (100 * f[5]) / max +
           '%"></i></span></small></div></div><span class="down">' +
@@ -650,6 +778,8 @@ function applications() {
     '<div class="empty">' +
       (q ? "Приложения не найдены" : "За этот период данных пока нет") +
       "</div>";
+  if (focus)
+    $("rows").querySelector('[tabindex="0"]')?.focus({ preventScroll: true });
   $("count").textContent = "Приложений · " + items.length;
   $("total").textContent =
     "Всего за период　" + data(items.reduce((v, x) => v + x.fields[5], 0));
