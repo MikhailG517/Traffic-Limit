@@ -48,6 +48,8 @@ pub struct Application {
 }
 #[derive(Default, Serialize, Deserialize)]
 pub struct Ledger {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    limit_offsets: BTreeMap<NaiveDate, Bytes>,
     pub apps: BTreeMap<String, Application>,
     pub days: BTreeMap<NaiveDate, Bytes>,
     pub hours: BTreeMap<String, Bytes>,
@@ -95,6 +97,8 @@ impl Ledger {
     }
     pub fn prune<T: TimeZone>(&mut self, t: &DateTime<T>) {
         let d = t.date_naive();
+        self.limit_offsets
+            .retain(|date, _| *date >= d.with_day(1).unwrap());
         self.days.retain(|k, _| *k >= d - Duration::days(400));
         let min = (d - Duration::days(8)).to_string();
         self.hours.retain(|k, _| k >= &min);
@@ -350,6 +354,84 @@ impl State {
             }
         }
         Some(state)
+    }
+}
+
+/// Counters are offsets from the calendar ledger. Resetting the same range
+/// twice replaces those offsets, without subtracting any traffic twice.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(tag = "scope", rename_all = "lowercase", deny_unknown_fields)]
+pub enum LimitReset {
+    All { settings: bool },
+    Period { from: NaiveDate, to: NaiveDate },
+}
+impl LimitReset {
+    pub fn defaults(self) -> bool {
+        matches!(self, Self::All { settings: true })
+    }
+}
+#[derive(Serialize, Debug, PartialEq)]
+pub struct LimitUsage {
+    pub today: NaiveDate,
+    pub daily: u64,
+    pub monthly: u64,
+    pub days: BTreeMap<NaiveDate, u64>,
+}
+impl Ledger {
+    pub fn limit_usage(&self, today: NaiveDate) -> LimitUsage {
+        let days: BTreeMap<_, _> = self
+            .days
+            .range(today.with_day(1).unwrap()..=today)
+            .map(|(&date, &volume)| {
+                let counted = volume.delta(day(&self.limit_offsets, date));
+                (date, counted.total())
+            })
+            .collect();
+        LimitUsage {
+            today,
+            daily: days.get(&today).copied().unwrap_or_default(),
+            monthly: days.values().copied().fold(0, u64::saturating_add),
+            days,
+        }
+    }
+}
+impl State {
+    // When resetting settings, only commit the reset after Disable was acknowledged.
+    pub fn reset_limits(
+        &mut self,
+        request: LimitReset,
+        today: NaiveDate,
+        reply: Option<&Snapshot>,
+    ) -> Result<(), &'static str> {
+        let first = today.with_day(1).unwrap();
+        let (from, to) = match request {
+            LimitReset::Period { from, to } if from <= to && from >= first && to <= today => {
+                (from, to)
+            }
+            LimitReset::Period { .. } => return Err("Проверьте даты текущего месяца"),
+            LimitReset::All { settings } => {
+                if settings {
+                    match reply {
+                        None => return Err("Служба недоступна. Лимиты не сброшены"),
+                        Some(s) if s.limits.is_some() => {
+                            return Err("Служба не отключила ограничение. Лимиты не сброшены")
+                        }
+                        _ => {}
+                    }
+                    let defaults = Settings::default();
+                    self.settings.limits_enabled = false;
+                    self.settings.download_limit = defaults.download_limit;
+                    self.settings.upload_limit = defaults.upload_limit;
+                    self.settings.daily_limit = defaults.daily_limit;
+                    self.settings.monthly_limit = defaults.monthly_limit;
+                }
+                (first, today)
+            }
+        };
+        for (&date, &volume) in self.ledger.days.range(from..=to) {
+            self.ledger.limit_offsets.insert(date, volume);
+        }
+        Ok(())
     }
 }
 

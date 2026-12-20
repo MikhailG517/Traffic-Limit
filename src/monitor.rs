@@ -191,6 +191,7 @@ fn save(path: &Path, state: &State) -> io::Result<()> {
 pub enum Action {
     Quit,
     Reset,
+    ResetLimits(LimitReset),
     Export,
     Diagnostics,
     Toggle,
@@ -235,12 +236,15 @@ pub fn run(rx: Receiver<Action>, visible: impl Fn() -> bool, notify: impl Fn(Upd
         let mut desired = state.settings.clone();
         let mut set = false;
         let mut clear = false;
+        let mut reset_limits = None;
+        let mut disabled = None;
         match action {
             Action::Quit => {
                 let _ = save(&path, &state);
                 log("INFO Выход");
                 break;
             }
+            Action::ResetLimits(req) => reset_limits = Some(req),
             Action::Reset => {
                 clear = true;
                 state.ledger = Ledger::default();
@@ -306,16 +310,50 @@ pub fn run(rx: Receiver<Action>, visible: impl Fn() -> bool, notify: impl Fn(Upd
         {
             history.pop_front();
         }
+        if let Some(req) = reset_limits {
+            if req.defaults() {
+                disabled = Some(request(&Command::Disable));
+                // Never restore a previous rate if the disable response was lost.
+                restore = false;
+            }
+            let confirmation = disabled.as_ref().and_then(|r| r.as_ref().ok());
+            match state.reset_limits(req, date, confirmation) {
+                Ok(()) => {
+                    dirty = true;
+                    desired = state.settings.clone();
+                    notice = match req {
+                        LimitReset::Period { from, to } => format!(
+                            "Расход сброшен за {} – {}",
+                            from.format("%d.%m.%Y"),
+                            to.format("%d.%m.%Y")
+                        ),
+                        LimitReset::All { settings: true } => {
+                            "Лимиты и их настройки сброшены".into()
+                        }
+                        LimitReset::All { settings: false } => "Расход по лимитам сброшен".into(),
+                    };
+                    log(&format!("INFO {notice}"));
+                }
+                Err(reason) => {
+                    notice = reason.into();
+                    log(&format!("WARN {notice}"));
+                }
+            }
+        }
+        let usage = state.ledger.limit_usage(date);
         let volumes = state.ledger.summary(date);
         let mut alert = String::new();
         let over = [
-            volumes[0].total() as f64 >= desired.daily_limit * GIB,
-            volumes[3].total() as f64 >= desired.monthly_limit * GIB,
+            usage.daily as f64 >= desired.daily_limit * GIB,
+            usage.monthly as f64 >= desired.monthly_limit * GIB,
         ];
         for (i, key) in [date.to_string(), now.format("%Y-%m").to_string()]
             .into_iter()
             .enumerate()
         {
+            if reset_limits.is_some() && !over[i] {
+                previous_alerts[i].clear();
+            }
             if desired.limit_notifications && over[i] && previous_alerts[i] != key {
                 alert = if i == 0 {
                     "Достигнут дневной лимит"
@@ -340,10 +378,11 @@ pub fn run(rx: Receiver<Action>, visible: impl Fn() -> bool, notify: impl Fn(Upd
         } else {
             Command::Read
         };
-        let mut reply = request(&command);
+        let mut reply = disabled.unwrap_or_else(|| request(&command));
         // Restore only on an actual service restart. A failed limiter must not retry forever.
         if let Ok(ref value) = reply {
             if command == Command::Read
+                && !reset_limits.is_some_and(LimitReset::defaults)
                 && desired.limits_enabled
                 && epoch.is_some_and(|e| e != value.epoch)
             {
@@ -466,7 +505,7 @@ pub fn run(rx: Receiver<Action>, visible: impl Fn() -> bool, notify: impl Fn(Upd
                 }
             }
             json!({
-               "version": VERSION, "settings": settings, "summary": volumes,
+               "version": VERSION, "settings": settings, "summary": volumes, "usage": usage,
                "charts": state.ledger.charts(date), "session": session,
                "since": since.format("%H:%M").to_string(), "speed": speed,
                "history": history, "apps": rows, "notice": notice,

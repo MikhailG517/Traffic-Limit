@@ -64,7 +64,7 @@ with sync_playwright() as pw:
     scales = [1, 3, 7, 12, 24]
     t = int(time.time()) * 1000
     sample = dict(
-        version="1.0.6",
+        version="1.0.7",
         settings=dict(
             traySpeed=True,
             monthlyLimit=300,
@@ -85,6 +85,16 @@ with sync_playwright() as pw:
             ]
             for i in reversed(range(300))
         ],
+        usage=dict(
+            today="2026-12-20",
+            daily=1632000000,
+            monthly=24800000000,
+            days={
+                "2026-12-01": 19168000000,
+                "2026-12-18": 4000000000,
+                "2026-12-20": 1632000000,
+            },
+        ),
         summary=[[1.4e9, 232e6], [3e9, 352e6], [17.7e9, 3e9], [21.5e9, 3.3e9]],
         apps=[
             [
@@ -184,11 +194,84 @@ with sync_playwright() as pw:
     assert p.locator("#edges .top").is_hidden()
     p.evaluate("setMaximized(false)")
     assert p.locator("#edges .top").is_visible()
-    assert "1.0.6" in p.locator("#version").inner_text()
+    assert "1.0.7" in p.locator("#version").inner_text()
     p.locator("#traySpeed").click()
     assert not json.loads(p.evaluate("sent.at(-1)"))["traySpeed"]
     p.locator("nav button").nth(3).click()
     assert p.locator("#monthlyLimit").input_value() == "300"
+    # Quota reset is distinct from erasing statistics, and requires a click.
+    before_reset = p.evaluate("sent.length")
+    p.click("#resetLimits")
+    assert p.locator("#cancelLimits").evaluate("b=>b===document.activeElement")
+    assert not p.locator("#restoreLimits").is_checked()
+    assert p.locator("#dailyAfter").inner_text().endswith("0.0 МБ")
+    assert p.locator("#monthlyAfter").inner_text().endswith("0.0 МБ")
+    if os.getenv("PREVIEW"):
+        p.screenshot(path=f"{os.environ['PREVIEW']}/full.png")
+    p.click("#cancelLimits")
+    p.click("#resetLimits")
+    p.keyboard.press("Escape")
+    assert not p.locator("#limitDialog").is_visible()
+    assert before_reset == p.evaluate("sent.length")
+    p.click("#resetLimits")
+    p.locator("#resetScope button").last.click()
+    assert p.locator("#limitFrom").input_value() == "2026-12-20"
+    p.fill("#limitTo", "2026-12-17")
+    assert p.locator("#confirmLimits").is_disabled()
+    p.fill("#limitFrom", "2026-12-14")
+    assert p.locator("#confirmLimits").is_disabled()  # no traffic
+    p.fill("#limitTo", "2026-12-21")
+    assert p.locator("#confirmLimits").is_disabled()
+    p.fill("#limitTo", "2026-12-19")
+    p.fill("#limitFrom", "2026-12-18")
+    p.evaluate("m=>receive(m)", sample)
+    assert p.locator("#dailyAfter").inner_text() == "1.5 ГБ → 1.5 ГБ"
+    assert p.locator("#monthlyAfter").inner_text() == "23.1 ГБ → 19.4 ГБ"
+    if os.getenv("PREVIEW"):
+        p.screenshot(path=f"{os.environ['PREVIEW']}/period.png")
+    p.click("#confirmLimits")
+    assert p.evaluate("sent.length") == before_reset + 1
+    assert json.loads(p.evaluate("sent.at(-1).split('resetLimits:')[1]")) == {
+        "scope": "period",
+        "from": "2026-12-18",
+        "to": "2026-12-19",
+    }
+    assert p.locator("#limitDialog").is_hidden()
+    p.click("#resetLimits")
+    p.click("#confirmLimits")
+    assert p.evaluate("sent.at(-1)") == 'resetLimits:{"scope":"all","settings":false}'
+    p.evaluate(
+        "m=>receive({...m, usage:{...m.usage,daily:0,monthly:0,days:{}}})", sample
+    )
+    assert "0.0 МБ" in p.inner_text("#used3")
+    assert "0.0 МБ" in p.inner_text("#used2")
+    assert p.locator("#monthlyLimit").input_value() == "300"
+    p.locator("nav button").first.click()
+    assert "23.1 ГБ" in p.inner_text("#totals") and "0.0 МБ" in p.inner_text("#quota")
+    assert p.locator("#resetLimits").is_hidden()
+    p.locator("nav button").nth(3).click()
+    p.click("#resetLimits")
+    p.check("#restoreLimits")
+    p.evaluate("m=>receive({...m,online:false})", sample)
+    assert p.locator("#confirmLimits").is_disabled()
+    p.evaluate("m=>receive(m)", sample)
+    p.click("#confirmLimits")
+    assert p.evaluate("sent.at(-1)") == 'resetLimits:{"scope":"all","settings":true}'
+    for width, height in [(800, 540), (980, 680)]:
+        p.set_viewport_size(dict(width=width, height=height))
+        p.click("#resetLimits")
+        p.locator("#resetScope button").last.click()
+        p.evaluate(
+            "m=>receive({...m,settings:{...m.settings,themeMode:'light'}})", sample
+        )
+        assert p.evaluate(
+            "limitDialog.scrollWidth<=limitDialog.clientWidth+1 && confirmLimits.getBoundingClientRect().bottom<=innerHeight"
+        )
+        if os.getenv("PREVIEW"):
+            p.screenshot(path=f"{os.environ['PREVIEW']}/period-{width}.png")
+        p.click("#cancelLimits")
+    p.set_viewport_size(dict(width=1360, height=860))
+    p.evaluate("m=>receive(m)", sample)
     p.locator("#range0").press("ArrowRight")
     result = json.loads(p.evaluate("sent.at(-1)"))
     assert result["downloadLimit"] == 15.1 and result["monthlyLimit"] == 300, result

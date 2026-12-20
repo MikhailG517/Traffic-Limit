@@ -20,7 +20,7 @@
 <button id="maximize" title="Развернуть" aria-label="Развернуть"></button>
 <button id="hide" title="Скрыть в трей" aria-label="Скрыть в трей"></button>
 </div>
-<header><div><h1>Обзор</h1><p id="subtitle">Подключение…</p></div><div id="status"></div><button hidden id="reset" title="Сбросить статистику" aria-label="Сбросить статистику"></button></header>
+<header><div><h1>Обзор</h1><p id="subtitle">Подключение…</p></div><div id="status"></div><button hidden id="resetLimits" type="button" data-icon="reset">Сбросить лимиты</button><button hidden id="reset" title="Сбросить статистику" aria-label="Сбросить статистику"></button></header>
 <section id="dashboard"><div class="top">
 <article id="meter" class="card"></article>
 <article class="card plot"><div class="line"><h2>Скорость за 5 минут</h2><div class="legend"></div></div><div class="canvas" id="quick"></div></article>
@@ -61,6 +61,18 @@
 <p>Брандмауэр Windows ограничит входящие и исходящие соединения, включая локальную сеть, для всех пользователей этого ПК. Правила сохранятся после выхода из Traffic Limit. Для изменений нужны права администратора.</p>
 <div id="ruleItems"></div><p role="status" id="ruleStatus"></p>
 <div class="actions"><button id="browse" hidden>Выбрать EXE…</button><button id="closeRules" autofocus>Закрыть</button></div>
+</dialog>
+<dialog id="limitDialog" aria-labelledby="limitTitle" aria-describedby="limitHint">
+<h2 id="limitTitle">Сбросить лимиты?</h2>
+<p id="limitHint">История трафика, графики и блокировки приложений сохранятся.</p>
+<div id="resetScope" class="group" role="group" aria-label="Период сброса"></div>
+<div id="limitDates" hidden>
+<div class="line"><label>С<input type="date" id="limitFrom" required></label><label>По<input type="date" id="limitTo" required></label></div>
+<small>Обе даты входят в период. Доступен текущий месяц.</small></div>
+<label id="limitDefaults"><input id="restoreLimits" type="checkbox"><span>Также вернуть исходные настройки<small>Отключить ограничение скорости, вернуть 10 Мбит/с в обоих направлениях и 10 ГБ на день и на месяц.</small></span></label>
+<div id="limitPreview"><div class="line"><span>За день</span><b id="dailyAfter"></b></div><div class="line"><span>За месяц</span><b id="monthlyAfter"></b></div><small id="resetImpact"></small></div>
+<p role="alert" id="resetProblem" hidden></p>
+<div class="actions"><button type="button" id="cancelLimits" autofocus>Отмена</button><button type="button" class="danger" id="confirmLimits">Сбросить</button></div>
 </dialog>
 <dialog id="confirm"><h2>Сбросить статистику?</h2><p>История всех приложений, графики и счётчики будут очищены. Отменить это действие нельзя.</p><div class="actions"><button id="cancel">Отмена</button><button id="erase" class="danger">Сбросить</button></div></dialog>
 <div id="toast" role="status" hidden></div>

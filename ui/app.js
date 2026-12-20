@@ -501,12 +501,12 @@ function samples(seconds) {
 function dashboard() {
   const { now, yesterday, monday } = calendar(),
     limit = model.settings.monthlyLimit,
-    percent = (sum(model.summary[3]) / 1073741824 / limit) * 100;
+    percent = (model.usage.monthly / 1073741824 / limit) * 100;
   const dates = [
     "с 00:00, " + dateText(now),
     dateText(yesterday),
     "с пн, " + dateText(monday),
-    Math.min(999, Math.round(percent)) + "% из " + num(limit, 3) + " ГБ",
+    Math.min(999, Math.round(percent)) + "% от лимита " + num(limit, 3) + " ГБ",
   ];
   $("totals").innerHTML = model.summary
     .map(
@@ -918,7 +918,7 @@ function updateSliders() {
       $("out" + i).textContent = n.toFixed(1) + " Мбит/с";
     } else {
       field.style.width = Math.max(2, field.value.length + 0.4) + "ch";
-      const used = sum(model.summary[i === 2 ? 0 : 3]),
+      const used = i === 2 ? model.usage.daily : model.usage.monthly,
         pct = Math.min(100, (used / 1073741824 / n) * 100);
       const area = $("used" + i);
       area.parentElement.style.setProperty("--tone", quotaColor(pct));
@@ -972,7 +972,7 @@ function draw() {
   if (!model) return;
   const m = model,
     s = m.settings,
-    used = sum(m.summary[3]),
+    used = m.usage.monthly,
     pct = Math.min(100, (used / 1073741824 / s.monthlyLimit) * 100);
   document.documentElement.classList.toggle("light", s.themeMode === "light");
   $("mode").classList.toggle("warning", !!s.limitsEnabled && m.online);
@@ -1008,6 +1008,7 @@ function draw() {
             ? "Лимит включён"
             : "Лимит выключен";
   $("reset").hidden = page !== 1;
+  $("resetLimits").hidden = page !== 3;
   $("status").hidden = page === 1 || page === 4;
   const status =
     `<span class="badge ${active ? "" : "warn"}">${label}</span>` +
@@ -1026,6 +1027,7 @@ let firstFramePending = true;
 window.receive = (m) => {
   model = m;
   if ($("ruleDialog").open) syncRules();
+  if ($("limitDialog").open) resetPreview();
   draw();
   if (firstFramePending && !document.hidden) {
     firstFramePending = false;
@@ -1051,6 +1053,77 @@ window.receive = (m) => {
     clearTimeout(toast);
     toast = setTimeout(() => ($("toast").hidden = true), 3500);
   }
+};
+let periodReset = false;
+function resetPreview() {
+  const { daily, monthly, today, days } = model.usage;
+  for (const field of [$("limitFrom"), $("limitTo")]) {
+    field.min = today.slice(0, 8) + "01";
+    field.max = today;
+  }
+  const from = $("limitFrom").value,
+    to = $("limitTo").value;
+  const defaults = !periodReset && $("restoreLimits").checked;
+  const error =
+    periodReset &&
+    (!$("limitFrom").validity.valid ||
+      !$("limitTo").validity.valid ||
+      from > to)
+      ? "Выберите даты текущего месяца по порядку."
+      : defaults && !model.online
+        ? "Для отключения ограничения скорости нужна связь со службой."
+        : "";
+  $("limitDates").hidden = !periodReset;
+  $("limitDefaults").hidden = periodReset;
+  $("resetProblem").textContent = error;
+  $("resetProblem").hidden = !error;
+  $("limitPreview").hidden = !!error;
+  $("confirmLimits").disabled = !!error;
+  if (error) return;
+  const included = (date) => !periodReset || (date >= from && date <= to);
+  const amount = Object.entries(days).reduce(
+    (total, [date, bytes]) => total + (included(date) ? bytes : 0),
+    0,
+  );
+  const afterDay = included(today) ? 0 : daily;
+  const afterMonth = periodReset ? Math.max(0, monthly - amount) : 0;
+  $("dailyAfter").textContent = data(daily) + " → " + data(afterDay);
+  $("monthlyAfter").textContent = data(monthly) + " → " + data(afterMonth);
+  $("resetImpact").textContent =
+    periodReset && amount === 0
+      ? "За эти даты нет расхода для сброса."
+      : "Из месячного расхода будет вычтено " +
+        data(monthly - afterMonth) +
+        ".";
+  $("confirmLimits").disabled = periodReset && amount === 0;
+  return periodReset
+    ? { scope: "period", from, to }
+    : { scope: "all", settings: defaults };
+}
+$("resetLimits").onclick = () => {
+  const { today } = model.usage;
+  periodReset = false;
+  $("restoreLimits").checked = false;
+  for (const field of [$("limitFrom"), $("limitTo")]) {
+    field.value = today;
+  }
+  drawGroup("resetScope", ["Полностью", "За период"], 0, (i) => {
+    periodReset = i === 1;
+    resetPreview();
+  });
+  resetPreview();
+  $("limitDialog").showModal();
+};
+for (const id of ["limitFrom", "limitTo", "restoreLimits"])
+  $(id).oninput = resetPreview;
+$("cancelLimits").onclick = () => $("limitDialog").close();
+$("confirmLimits").onclick = () => {
+  if (!$("limitDialog").open) return;
+  const request = resetPreview();
+  if (!request || $("confirmLimits").disabled) return;
+  $("limitDialog").close();
+  if (request.settings) editing = false;
+  send("resetLimits:" + JSON.stringify(request));
 };
 $("reset").onclick = () => $("confirm").showModal();
 $("cancel").onclick = () => $("confirm").close();

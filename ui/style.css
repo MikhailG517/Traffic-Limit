@@ -1383,3 +1383,98 @@ body:has(#applications:not([hidden])) #toast {
 .rule small.confirmed[data-rule] {
   color: var(--green);
 }
+#resetLimits {
+  height: 36px;
+  font-size: 13px;
+  padding: 8px 13px;
+}
+#limitDialog {
+  width: min(480px, 92vw);
+  max-height: 92vh;
+  overflow: auto;
+}
+#limitDialog h2 {
+  font-size: 20px;
+}
+#limitDialog p {
+  margin: 8px 0 16px;
+}
+#resetScope {
+  width: 100%;
+}
+#resetScope button,
+#limitDates label {
+  flex: 1;
+}
+#limitDates,
+#limitDefaults,
+#limitPreview {
+  margin-top: 16px;
+}
+#limitDates label {
+  color: var(--muted);
+  font-size: 13px;
+}
+#limitDates input {
+  display: block;
+  width: 100%;
+  margin: 5px 0 7px;
+  background: var(--soft);
+  border: 1px solid var(--border);
+  color: var(--ink);
+  border-radius: 10px;
+  padding: 8px;
+}
+#limitDefaults {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+  font-weight: 600;
+}
+#limitDefaults small {
+  font-weight: 400;
+}
+#restoreLimits {
+  accent-color: var(--blue);
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin: 2px 0;
+}
+#limitPreview {
+  background: var(--soft);
+  border: 1px solid var(--border);
+  padding: 14px;
+  border-radius: 14px;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+#limitPreview b {
+  font-variant-numeric: tabular-nums;
+}
+#limitDialog #resetProblem {
+  margin-top: 14px;
+  color: var(--up);
+}
+#limitDialog .actions {
+  margin-top: 18px;
+}
+@media (max-height: 600px) {
+  #limitDialog {
+    padding: 17px;
+  }
+  #limitDialog .actions,
+  #limitDates,
+  #limitDefaults,
+  #limitPreview {
+    margin-top: 12px;
+  }
+}
+@media (max-width: 900px) {
+  #resetLimits {
+    font-size: 12px;
+    padding: 6px 9px;
+  }
+}

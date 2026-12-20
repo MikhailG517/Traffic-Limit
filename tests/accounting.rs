@@ -387,3 +387,150 @@ fn refresh_ipc_cannot_specify_a_target() {
     let r = block::reconcile(&mut sessions, &invalid, |_| true, |_| panic!());
     assert_eq!(r, block::Report::default());
 }
+
+fn reset_fixture() -> (State, DateTime<FixedOffset>) {
+    let now = time() + Duration::days(19);
+    let mut state = State::default();
+    state.settings.monthly_limit = 300.;
+    state.settings.download_limit = 50.;
+    state.settings.theme_mode = "light".into();
+    state.settings.auto_pause_at_limit = false;
+    state.settings.limit_notifications = true;
+    for days in 0..4 {
+        let at = now - Duration::days(days);
+        let b = Bytes(100, 50);
+        state.ledger.record(&at, b);
+        state
+            .ledger
+            .apps
+            .entry("msedge.exe".into())
+            .or_default()
+            .record(&at, b);
+    }
+    (state, now)
+}
+#[test]
+fn reset_inclusive_dates_without_erasing_history() {
+    let (mut state, now) = reset_fixture();
+    let date = now.date_naive();
+    let totals = state.ledger.summary(date);
+    let charts = state.ledger.charts(date);
+    let app = state.ledger.apps["msedge.exe"].periods(&now);
+    let settings = state.settings.clone();
+    let req: LimitReset =
+        serde_json::from_str(r#"{"scope":"period","from":"2026-03-18","to":"2026-03-19"}"#)
+            .unwrap();
+    state.reset_limits(req, date, None).unwrap();
+    let usage = state.ledger.limit_usage(date);
+    assert_eq!((usage.daily, usage.monthly), (150, 300));
+    assert_eq!(state.settings, settings);
+    assert_eq!(state.ledger.summary(date), totals);
+    assert_eq!(state.ledger.charts(date), charts);
+    assert_eq!(state.ledger.apps["msedge.exe"].periods(&now), app);
+    state.reset_limits(req, date, None).unwrap();
+    assert_eq!(state.ledger.limit_usage(date), usage);
+    state
+        .reset_limits(
+            LimitReset::Period {
+                from: date - Duration::days(1),
+                to: date,
+            },
+            date,
+            None,
+        )
+        .unwrap();
+    let usage = state.ledger.limit_usage(date);
+    assert_eq!((usage.daily, usage.monthly), (0, 150));
+}
+#[test]
+fn quota_reset_persists_and_new_bytes_count_immediately() {
+    let (mut state, now) = reset_fixture();
+    let today = now.date_naive();
+    state.settings.limits_enabled = true;
+    let settings = state.settings.clone();
+    let req = LimitReset::All { settings: false };
+    state.reset_limits(req, today, None).unwrap();
+    let mut state: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(state.settings, settings);
+    assert_eq!(state.ledger.limit_usage(today).monthly, 0);
+    state.ledger.record(&now, Bytes(7, 11));
+    let usage = state.ledger.limit_usage(today);
+    assert_eq!((usage.daily, usage.monthly), (18, 18));
+    assert_eq!(state.ledger.summary(today)[3].total(), 618);
+    let next = now + Duration::days(1);
+    state.ledger.record(&next, Bytes(2, 1));
+    let usage = state.ledger.limit_usage(next.date_naive());
+    assert_eq!((usage.daily, usage.monthly), (3, 21));
+    let april = now + Duration::days(12);
+    state.ledger.record(&april, Bytes(1, 1));
+    state.ledger.prune(&april);
+    let usage = state.ledger.limit_usage(april.date_naive());
+    assert_eq!((usage.daily, usage.monthly), (2, 2));
+    assert_eq!(state.ledger.summary(today)[3].total(), 618);
+}
+#[test]
+fn reject_invalid_limit_reset_without_mutating_usage() {
+    let (mut state, now) = reset_fixture();
+    let today = now.date_naive();
+    let before = state.ledger.limit_usage(today);
+    for (a, b) in [(-1, -2), (-2, 1), (-20, 0)] {
+        assert!(state
+            .reset_limits(
+                LimitReset::Period {
+                    from: today + Duration::days(a),
+                    to: today + Duration::days(b)
+                },
+                today,
+                None
+            )
+            .is_err());
+    }
+    assert_eq!(state.ledger.limit_usage(today), before);
+    for bad in [
+        r#"{}"#,
+        r#"{"scope":"all"}"#,
+        r#"{"scope":"period","settings":true,"from":"2026-03-01","to":"2026-03-02"}"#,
+        r#"{"scope":"period","from":"2026-02-31","to":"2026-03-02"}"#,
+    ] {
+        assert!(serde_json::from_str::<LimitReset>(bad).is_err());
+    }
+}
+#[test]
+fn setting_reset_requires_disable_ack_and_preserves_preferences() {
+    let (mut state, now) = reset_fixture();
+    let today = now.date_naive();
+    state.settings.limits_enabled = true;
+    let old = state.settings.clone();
+    let req: LimitReset = serde_json::from_str(r#"{"scope":"all","settings":true}"#).unwrap();
+    let active = Snapshot {
+        limits: Some(old.rates()),
+        ..Default::default()
+    };
+    for reply in [None, Some(&active)] {
+        assert!(state.reset_limits(req, today, reply).is_err());
+        assert_eq!(old, state.settings);
+        assert_eq!(state.ledger.limit_usage(today).monthly, 600);
+    }
+    state
+        .reset_limits(req, today, Some(&Snapshot::default()))
+        .unwrap();
+    assert_eq!(state.ledger.limit_usage(today).monthly, 0);
+    assert_eq!(
+        state.settings,
+        Settings {
+            theme_mode: "light".into(),
+            auto_pause_at_limit: false,
+            limit_notifications: true,
+            ..Default::default()
+        }
+    );
+}
+#[test]
+fn prior_state_counts_all_traffic_before_first_reset() {
+    let (state, now) = reset_fixture();
+    let json = serde_json::to_string(&state).unwrap();
+    assert!(!json.contains("limit_offsets"));
+    let state: State = serde_json::from_str(&json).unwrap();
+    let usage = state.ledger.limit_usage(now.date_naive());
+    assert_eq!((usage.daily, usage.monthly), (150, 600));
+}

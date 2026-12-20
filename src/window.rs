@@ -451,6 +451,11 @@ pub fn run() {
                     let _ = firewall.try_send(cmd[9..].to_string());
                 }
                 "reset" => send(Action::Reset),
+                cmd if cmd.starts_with("resetLimits:") => {
+                    if let Ok(request) = serde_json::from_str(&cmd["resetLimits:".len()..]) {
+                        send(Action::ResetLimits(request));
+                    }
+                }
                 "export" => send(Action::Export),
                 "logs" => logs(),
                 "toggle" => send(Action::Toggle),
