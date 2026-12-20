@@ -13,7 +13,7 @@ if ($Build) {
 }
 
 if (-not $ExePath) {
-    $ExePath = Join-Path $root 'build\windows\x64\runner\Release\traffic_limit.exe'
+    $ExePath = Join-Path $root 'build\traffic_limit.exe'
 }
 if (-not (Test-Path $ExePath)) {
     Write-Error "Не найден исполняемый файл: $ExePath. Укажите -ExePath или соберите через -Build."

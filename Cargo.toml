@@ -1,0 +1,38 @@
+[package]
+name = "traffic-limit"
+version = "1.0.1"
+edition = "2021"
+default-run = "traffic_limit"
+
+[[bin]]
+name = "traffic_limit"
+path = "src/main.rs"
+
+[[bin]]
+name = "TrafficLimitService"
+path = "src/bin/service.rs"
+
+[dependencies]
+serde = {version = "1", features = ["derive"]}
+serde_json = "1"
+chrono = {version = "0.4", features = ["serde"]}
+
+[target.'cfg(windows)'.dependencies]
+base64 = "0.22"
+wry = { version = "0.53", default-features = false, features = ["os-webview"] }
+raw-window-handle = "0.6"
+winreg = "0.55"
+windows-sys = { version = "0.61", features = [
+ "Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis",
+ "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization",
+ "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes",
+ "Win32_System_Threading", "Win32_System_Services", "Win32_System_LibraryLoader",
+ "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+ "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_Media_Multimedia", "Win32_System_Com"
+]}
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+strip = true
+opt-level = "s"

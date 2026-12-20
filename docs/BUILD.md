@@ -1,36 +1,15 @@
-# Сборка и публикация
+# Сборка
 
-## Требования для Windows 11
+Версия определяется в Cargo.toml. Все три компонента должны быть от 0 до 99. Закреплённые версии зависимостей находятся в Cargo.lock.
 
-- Flutter 3.47+ и Dart из Flutter SDK;
-- Visual Studio 2022 с workload **Desktop development with C++**;
-- Windows 11 SDK и CMake;
-- Inno Setup 6;
-- WinDivert 2.2.2 x64 уже включён в `windows/native/TrafficLimitService/third_party/WinDivert/`.
+## Windows x64
 
-## Быстрая сборка
+Для штатной сборки нужны Rust stable с целью x86_64-pc-windows-msvc, MSVC Build Tools, Windows SDK и NSIS 3 с Unicode. В корне репозитория запустите `./build_windows.ps1`. Скрипт выполняет тесты, компилирует оба файла и создаёт `dist/TrafficLimit-Setup-1.0.1.exe`. В MSVC загрузчик WebView2 подключается статически.
 
-```powershell
-flutter pub get
-flutter analyze
-flutter test
-flutter build windows --release
-.\build_windows.ps1
-```
+## Кросс-сборка
 
-Скрипт собирает Flutter release, C++ service и запускает `iscc installer/TrafficLimit.iss`. Результат: `dist/TrafficLimit-Setup-1.0.0.exe`.
+На Linux нужны Rust stable, MinGW-w64 с windres и ar, NSIS 3, а также WebView2Loader.dll из x64 той версии webview2-com-sys, которая указана в Cargo.lock. Укажите путь к ней в WEBVIEW2_LOADER. Запустите `sh tool/build-gnu.sh`. Установщик включает динамический загрузчик. Для запуска приложения требуется установленный WebView2 Runtime.
 
-## WinDivert
+## Автоматизация
 
-Официальный WinDivert 2.2.2 x64 уже включён в исходники и установщик. При старте службы библиотека автоматически загружает driver из каталога приложения. Для обновления runtime замените SDK в в `windows/native/TrafficLimitService/third_party/WinDivert/`:
-
-```text
-third_party/WinDivert/include/WinDivert.h
-third_party/WinDivert/x64/WinDivert.lib
-```
-
-Соберите service с `-DTRAFFIC_LIMIT_USE_WINDIVERT=ON`. Kernel driver должен быть совместим с Windows 11 и подписан издателем. Не отключайте Secure Boot или проверку подписи.
-
-## Локальная установка SDK в этом репозитории
-
-В Linux-контейнере проекта Flutter SDK хранится в `.flutter-sdk/` и не включается в Git. На Windows используйте официальный установщик Flutter или архив с `flutter.dev`.
+Проверки и сборка для Windows выполняются в Windows installer. Ручной запуск и проверка PR возвращают артефакт. Публикация предусмотрена только для тега вида v1.0.1 с соответствующим именем файла.

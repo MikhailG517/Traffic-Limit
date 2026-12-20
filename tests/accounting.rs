@@ -1,0 +1,164 @@
+use chrono::{DateTime, Duration, FixedOffset};
+use traffic_limit::*;
+fn time() -> DateTime<FixedOffset> {
+    "2026-03-01T00:15:00+03:00".parse().unwrap()
+}
+fn read(name: &str, n: u64) -> Counters {
+    [(name.to_owned(), Bytes(n, n * 2))].into()
+}
+#[test]
+fn five_periods_across_month_end() {
+    let t = time();
+    let mut app = Application::default();
+    for (age, n) in [
+        (0, 1),
+        (899, 2),
+        (900, 4),
+        (901, 8),
+        (3599, 16),
+        (3600, 32),
+        (86400, 64),
+        (87400, 128),
+    ] {
+        app.record(&(t - Duration::seconds(age)), Bytes(n, n * 2));
+    }
+    assert_eq!(
+        app.periods(&t),
+        [31, 7, 120, 7, 255].map(|n| Bytes(n, n * 2))
+    );
+}
+#[test]
+fn second_at_midnight_belongs_to_new_day() {
+    let t = time() - Duration::minutes(15);
+    let mut a = Application::default();
+    a.record(&t, Bytes(0, 7));
+    a.record(&(t - Duration::seconds(1)), Bytes(3, 0));
+    assert_eq!(
+        a.periods(&t),
+        [
+            Bytes(3, 7),
+            Bytes(0, 7),
+            Bytes(3, 0),
+            Bytes(0, 7),
+            Bytes(3, 7)
+        ]
+    );
+}
+#[test]
+fn whole_month_includes_first_day_excludes_previous() {
+    let t = time() + Duration::days(30);
+    let mut a = Application::default();
+    a.record(&time(), Bytes(4, 5));
+    a.record(&(time() - Duration::days(1)), Bytes(0, 6));
+    a.record(&t, Bytes(1, 1));
+    assert_eq!(a.periods(&t)[3], Bytes(5, 6));
+}
+#[test]
+fn dst_repeated_hour() {
+    let t: DateTime<FixedOffset> = "2026-10-25T02:05:00+01:00".parse().unwrap();
+    let mut a = Application::default();
+    a.record(
+        &"2026-10-25T02:10:00+02:00"
+            .parse::<DateTime<FixedOffset>>()
+            .unwrap(),
+        Bytes(0, 1),
+    );
+    assert_eq!(a.periods(&t)[0], Bytes(0, 1));
+}
+#[test]
+fn closed_apps_and_all_time_survive_pruning_and_restart() {
+    let mut s = State::default();
+    let t = time();
+    s.ledger
+        .apps
+        .entry("редактор.exe".into())
+        .or_default()
+        .record(&t, Bytes(18, 9));
+    s.ledger.record(&t, Bytes(18, 9));
+    let future = t + Duration::days(405);
+    s.ledger.prune(&future);
+    let loaded: State = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+    assert!(loaded.ledger.days.is_empty() && loaded.ledger.hours.is_empty());
+    let p = loaded.ledger.apps["редактор.exe"].periods(&future);
+    assert_eq!(p[..4], [Bytes(0, 0); 4]);
+    assert_eq!(p[4], Bytes(18, 9));
+}
+#[test]
+fn migration_preserves_ledger_and_preferences() {
+    let s=State::import(br#"{"flutter.trafficLedger":"{\"hours\":{\"2026-03-01T00\":{\"d\":0.5,\"u\":1}},\"days\":{\"2026-03-01\":{\"d\":0.5,\"u\":1}}}","flutter.monthlyLimit":300,"flutter.diagnostics":true}"#).unwrap();
+    let d = time().date_naive();
+    assert_eq!(s.ledger.summary(d)[3], Bytes(524288, 1048576));
+    assert_eq!(s.ledger.charts(d)[0][0], Bytes(524288, 1048576));
+    assert_eq!(s.settings.monthly_limit, 300.);
+    assert!(s.settings.diagnostics);
+    assert!(s.ledger.apps.is_empty());
+}
+#[test]
+fn legacy_daily_and_corrupt_input() {
+    assert!(State::import(b"bad json").is_none());
+    let s = State::import(br#"{"dailyTotals":"{\"2026-03-01\":2}"}"#).unwrap();
+    assert_eq!(s.ledger.summary(time().date_naive())[0], Bytes(2097152, 0));
+}
+#[test]
+fn adapters_do_not_book_first_read_or_negative_delta() {
+    let mut b = Baseline::default();
+    assert!(b.sample(0, read("A", 88888), false).is_empty());
+    assert!(b.sample(0, read("A", 1), false).is_empty());
+    assert_eq!(b.sample(0, read("A", 4), false), read("A", 3));
+    assert!(b.sample(0, read("B", 8888), false).is_empty());
+    assert!(b.sample(0, read("A", 5555), false).is_empty());
+}
+#[test]
+fn new_process_and_service_restart() {
+    let mut b = Baseline::default();
+    assert!(b.sample(1, read("a", 80), true).is_empty());
+    assert_eq!(b.sample(1, read("b", 123), true), read("b", 123));
+    assert!(b.sample(2, read("b", 200), true).is_empty());
+    assert_eq!(b.sample(2, read("b", 210), true), read("b", 10));
+}
+#[test]
+fn week_starts_monday_and_leap_month_has_29_days() {
+    let t: DateTime<FixedOffset> = "2024-02-26T08:30:00+03:00".parse().unwrap();
+    let d = t.date_naive();
+    let mut l = Ledger::default();
+    l.record(&t, Bytes(1, 1));
+    l.record(&(t - Duration::days(1)), Bytes(1, 3));
+    assert_eq!(l.summary(d)[2], Bytes(1, 1));
+    assert_eq!(l.charts(d).map(|v| v.len()), [24, 24, 7, 29, 12]);
+    assert_eq!(l.charts(d)[4][1], Bytes(2, 4));
+}
+#[test]
+fn decimal_rates_and_input_limits() {
+    assert_eq!(Bytes(125000, 250000).rate(1.), [1., 2.]);
+    assert!(valid_rates([100000, 500000000000]));
+    assert!(!valid_rates([99999, 0]));
+    let mut s = Settings {
+        download_limit: f64::NAN,
+        ..Default::default()
+    };
+    assert!(!s.valid());
+    s.download_limit = 0.1;
+    assert!(s.valid());
+    assert_eq!(s.rates()[0], 100000);
+}
+#[test]
+fn direction_pacing_and_small_control_packets() {
+    let mut down = Pacer::default();
+    let mut up = Pacer::default();
+    assert_eq!(down.wait_ns(0, 1000, 1_000_000), 0);
+    assert_eq!(down.wait_ns(100, 256, 1_000_000), 0);
+    assert_eq!(up.wait_ns(1000, 1000, 1_000_000), 0);
+    assert_eq!(down.wait_ns(2000, 1000, 1_000_000), 7_998_000);
+    assert_eq!(down.wait_ns(3000, 1000, 2_000_000), 0);
+}
+#[test]
+fn version_and_protocol() {
+    let parts: Vec<u8> = VERSION.split('.').map(|s| s.parse().unwrap()).collect();
+    assert_eq!(parts.len(), 3);
+    assert!(parts.iter().all(|n| *n <= 99));
+    assert!(serde_json::from_str::<Command>("--disable anything").is_err());
+    assert_eq!(
+        serde_json::from_slice::<Command>(&serde_json::to_vec(&Command::Read).unwrap()).unwrap(),
+        Command::Read
+    );
+}

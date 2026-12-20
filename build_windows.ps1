@@ -1,12 +1,17 @@
 $ErrorActionPreference = 'Stop'
-Write-Host 'Сборка Traffic Limit для Windows 11' -ForegroundColor Cyan
-flutter pub get
-flutter config --enable-windows-desktop
-flutter build windows --release
-New-Item -ItemType Directory -Force build/native | Out-Null
-cmake -S windows/native/TrafficLimitService -B build/native/cmake
-cmake --build build/native/cmake --config Release
-Copy-Item build/native/cmake/Release/TrafficLimitService.exe build/native/TrafficLimitService.exe -Force
-Copy-Item build/native/cmake/Release/WinDivert.dll build/native/WinDivert.dll -Force
-Copy-Item build/native/cmake/Release/WinDivert64.sys build/native/WinDivert64.sys -Force
-if (Get-Command iscc -ErrorAction SilentlyContinue) { iscc installer/TrafficLimit.iss } else { Write-Warning 'Inno Setup не найден: установите Inno Setup 6 и повторите iscc installer/TrafficLimit.iss' }
+Set-Location $PSScriptRoot
+function Invoke-BuildTool($Tool, [string[]]$Arguments) {
+    & $Tool @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Tool failed ($LASTEXITCODE)" }
+}
+$version = (Get-Content Cargo.toml | Select-String '^version = "([^"]+)"').Matches.Groups[1].Value
+if ($version -notmatch '^\d{1,2}\.\d{1,2}\.\d{1,2}$') { throw 'Invalid version' }
+$compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+if (!(Test-Path $compiler)) { $compiler = (Get-Command makensis.exe).Source }
+Invoke-BuildTool cargo @('test','--locked')
+Invoke-BuildTool cargo @('build','--release','--locked','--target','x86_64-pc-windows-msvc')
+New-Item -ItemType Directory -Force build,dist | Out-Null
+foreach ($bin in 'traffic_limit','TrafficLimitService') {
+    Copy-Item "target\x86_64-pc-windows-msvc\release\$bin.exe" build -Force
+}
+Invoke-BuildTool $compiler @("/DVERSION=$version",'installer\TrafficLimit.nsi')
