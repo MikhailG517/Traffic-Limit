@@ -179,15 +179,21 @@ Function .onInit
     ${EndIf}
 FunctionEnd
 
-; Launch through the interactive shell after Finish. The shared shortcut
+; Ask the interactive desktop shell to open the app. The fallback shortcut
 ; supplies --show even when startup with Windows is disabled.
 Function .onInstSuccess
   IfSilent done
   SetShellVarContext all
   ClearErrors
+  ExecWait '"$INSTDIR\traffic_limit.exe" --launch-desktop' $0
+  IfErrors fallback
+  StrCmp $0 0 launched
+  fallback:
+  ClearErrors
   Exec '"$WINDIR\explorer.exe" "$SMPROGRAMS\Traffic Limit.lnk"'
   IfErrors launchError
-  StrCpy $0 60
+  launched:
+  StrCpy $0 100
   waitWindow:
     FindWindow $1 "TrafficLimit.Rust.Window"
     StrCmp $1 0 0 done

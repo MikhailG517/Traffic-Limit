@@ -23,18 +23,7 @@ use windows_sys::{
     },
 };
 
-struct Apartment;
-impl Apartment {
-    fn open() -> Result<Self> {
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? }
-        Ok(Self)
-    }
-}
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        unsafe { CoUninitialize() }
-    }
-}
+use crate::desktop::Apartment;
 
 unsafe fn policy() -> Result<INetFwPolicy2> {
     CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER)

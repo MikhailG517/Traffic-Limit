@@ -271,6 +271,10 @@ with sync_playwright() as pw:
     fw("unblock", index=1)
     reply(rules=rules[:1])
     assert p.locator("#ruleItems button").count() == 1
+    long_path = "C:\\" + "Каталог " * 17 + "\\app.exe"
+    reply(rules=[[long_path, False]] * 30)
+    assert p.evaluate("ruleItems.scrollWidth <= ruleItems.clientWidth+1")
+    assert p.locator("#ruleItems button").last.inner_text() == "Разблокировать"
     p.click("#closeRules")
     p.evaluate("m=>receive(m)", sample)
     for i, scale in enumerate(scales):
