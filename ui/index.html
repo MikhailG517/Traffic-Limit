@@ -49,5 +49,8 @@
 </main>
 <dialog id="confirm"><h2>Сбросить статистику?</h2><p>История всех приложений, графики и счётчики будут очищены. Отменить это действие нельзя.</p><div class="actions"><button id="cancel">Отмена</button><button id="erase" class="danger">Сбросить</button></div></dialog>
 <div id="toast" role="status" hidden></div>
+<script>
+window.addEventListener("error", () => window.ipc?.postMessage("ui-error"), { once: true });
+</script>
 <script>/*SCRIPT*/</script>
 </body></html>

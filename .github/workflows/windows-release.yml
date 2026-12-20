@@ -9,18 +9,30 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    runs-on: windows-2022
+  checks:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: rustup component add clippy rustfmt
       - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: choco install nsis --no-progress -y
-      - shell: pwsh
-        run: .\build_windows.ps1
+      - run: python3 -m py_compile tool/relay/pack.py tool/relay/run.py
+      - run: python3 -m pip install playwright && python3 -m playwright install --with-deps chromium
+      - run: python3 tests/ui.py
+  build:
+    if: github.event_name != 'pull_request'
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile Rust, run tests and build NSIS on home relay
+        run: python3 -u tool/relay/run.py
       - uses: actions/upload-artifact@v4
         with:
           name: TrafficLimit-Setup

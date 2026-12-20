@@ -1,6 +1,7 @@
 use crate::monitor::{self, Action, Update};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use raw_window_handle::{HasWindowHandle, Win32WindowHandle, WindowHandle};
+use std::borrow::Cow;
 use std::{
     cell::{Cell, RefCell},
     num::NonZeroIsize,
@@ -15,7 +16,10 @@ use windows_sys::{
         UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*},
     },
 };
-use wry::{WebContext, WebView, WebViewBuilder};
+use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
+const LOAD_TIMER: usize = 0x544c;
+const START_PAGE: &str = "trafficlimit://localhost/";
+const WEBVIEW_PAGE: &str = "https://trafficlimit.localhost/";
 const CLASS: *const u16 = w!("TrafficLimit.Rust.Window");
 const TRAY: u32 = WM_APP + 10;
 const UPDATE: u32 = WM_APP + 11;
@@ -23,6 +27,8 @@ const QUIT: u32 = WM_APP + 13;
 const SHOW: u32 = WM_APP + 12;
 static TX: OnceLock<mpsc::Sender<Action>> = OnceLock::new();
 thread_local! {
+ static PAINTED:Cell<bool>=const{Cell::new(false)};
+ static RETRIED:Cell<bool>=const{Cell::new(false)};
  static VIEW:RefCell<Option<WebView>>=const{RefCell::new(None)};
  static LAST:RefCell<Option<Update>>=const{RefCell::new(None)};
  static RESTART:Cell<u32>=const{Cell::new(0)};
@@ -127,6 +133,9 @@ unsafe fn show(h: HWND) {
             let _ = v.focus();
         }
     });
+    if !PAINTED.get() {
+        SetTimer(h, LOAD_TIMER, 12_000, None);
+    }
     render(h);
     send(Action::Refresh);
 }
@@ -138,27 +147,45 @@ unsafe fn render(h: HWND) {
         if let Some(u) = u.as_ref().filter(|u| !u.payload.is_null()) {
             VIEW.with_borrow(|v| {
                 if let Some(v) = v {
-                    let _ = v.evaluate_script(&format!("window.receive?.({})", u.payload));
+                    if let Err(err) = v.evaluate_script(&format!("window.receive?.({})", u.payload))
+                    {
+                        monitor::log(&format!("ERROR WebView2 update: {err}"));
+                    }
                 }
             });
         }
     });
 }
-unsafe fn bounds(h: HWND) -> wry::Rect {
-    let mut r = RECT::default();
-    GetClientRect(h, &mut r);
-    wry::Rect {
-        position: wry::dpi::PhysicalPosition::new(0, 0).into(),
-        size: wry::dpi::PhysicalSize::new(r.right.max(1) as u32, r.bottom.max(1) as u32).into(),
+// A page load event alone is insufficient: wait for a rendered dashboard
+// with real state. Never fail a hidden window whose animation frames are paused.
+unsafe fn check_startup(h: HWND) {
+    KillTimer(h, LOAD_TIMER);
+    if PAINTED.get() || IsWindowVisible(h) == 0 || IsIconic(h) != 0 {
+        return;
+    }
+    monitor::log("WARN WebView2 did not confirm the first frame");
+    if !RETRIED.replace(true) || MessageBoxW(h,
+        w!("Интерфейс не загрузился. Повторить запуск? При повторной ошибке проверьте Microsoft Edge WebView2 Runtime. Кнопка «Отмена» откроет папку журнала."),
+        w!("Traffic Limit"), MB_RETRYCANCEL|MB_ICONWARNING)==IDRETRY {
+        VIEW.with_borrow(|v| {
+            if let Some(view)=v {
+                if let Err(err)=view.load_url(WEBVIEW_PAGE) {
+                    monitor::log(&format!("ERROR WebView2 navigation: {err}"));
+                }
+            }
+        });
+        SetTimer(h,LOAD_TIMER,12_000,None);
+    } else {
+        logs();
+        ShowWindow(h,SW_HIDE);
     }
 }
 unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     match msg {
-        WM_SIZE => VIEW.with_borrow(|v| {
-            if let Some(v) = v {
-                let _ = v.set_bounds(bounds(h));
-            }
-        }),
+        WM_TIMER if wp == LOAD_TIMER => check_startup(h),
+        WM_SIZE if wp != SIZE_MINIMIZED as usize && !PAINTED.get() && IsWindowVisible(h) != 0 => {
+            SetTimer(h, LOAD_TIMER, 12_000, None);
+        }
         WM_DPICHANGED => {
             let r = *(lp as *const RECT);
             SetWindowPos(
@@ -184,6 +211,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: usize, lp: isize) -> 
         },
         SHOW => show(h),
         WM_CLOSE => {
+            KillTimer(h, LOAD_TIMER);
             ShowWindow(h, SW_HIDE);
             VIEW.with_borrow(|v| {
                 if let Some(v) = v {
@@ -270,12 +298,47 @@ pub fn run() {
         let (updates, inbox) = mpsc::channel();
         let id = h as isize;
         let _ = std::fs::create_dir_all(monitor::folder());
-        let mut ctx = WebContext::new(Some(monitor::folder().join("WebView2")));
+        let data = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .map(|dir| dir.join("Traffic Limit"))
+            .unwrap_or_else(monitor::folder);
+        let mut ctx = WebContext::new(Some(data.join("WebView2-LocalUI")));
+        monitor::log("INFO Starting embedded WebView2 UI");
+        let page = html().into_bytes();
         let view = WebViewBuilder::new_with_web_context(&mut ctx)
-            .with_html(html())
-            .with_bounds(bounds(h))
+            // Avoid NavigateToString and its runtime-dependent navigation URI.
+            // Wry maps this custom scheme to a virtual HTTPS host on Windows.
+            .with_https_scheme(true)
+            .with_custom_protocol("trafficlimit".into(), move |_, req| {
+                let mut response =
+                    wry::http::Response::builder().header("Cache-Control", "no-store");
+                if req.uri().path() != "/" || req.method() != wry::http::Method::GET {
+                    return response.status(404).body(Cow::Borrowed(&[][..])).unwrap();
+                }
+                monitor::log("INFO WebView2 requested the embedded page");
+                response = response.header("Content-Type", "text/html; charset=utf-8");
+                response.body(Cow::Owned(page.clone())).unwrap()
+            })
+            .with_url(START_PAGE)
+            .with_background_color((8, 13, 23, 255))
+            .with_additional_browser_args("--disable-gpu")
             .with_devtools(false)
-            .with_navigation_handler(|s| s == "about:blank")
+            .with_navigation_handler(|s| {
+                let allow = s == WEBVIEW_PAGE || s == START_PAGE;
+                if !allow {
+                    monitor::log("WARN Blocked unexpected WebView2 navigation");
+                }
+                allow
+            })
+            .with_on_page_load_handler(move |event, _| match event {
+                wry::PageLoadEvent::Started => {
+                    PAINTED.set(false);
+                    if IsWindowVisible(id as HWND) != 0 {
+                        SetTimer(id as HWND, LOAD_TIMER, 12_000, None);
+                    }
+                }
+                wry::PageLoadEvent::Finished => monitor::log("INFO WebView2 navigation finished"),
+            })
             .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
             .with_ipc_handler(move |req| match req.body().as_str() {
                 "quit" => {
@@ -285,17 +348,32 @@ pub fn run() {
                 "export" => send(Action::Export),
                 "logs" => logs(),
                 "toggle" => send(Action::Toggle),
-                "ready" => send(Action::Refresh),
+                "ready" => {
+                    monitor::log("INFO WebView2 script ready");
+                    send(Action::Refresh)
+                }
+                "painted" => {
+                    if !PAINTED.replace(true) {
+                        KillTimer(id as HWND, LOAD_TIMER);
+                        RETRIED.set(false);
+                        monitor::log("INFO WebView2 first frame confirmed");
+                    }
+                }
+                "ui-error" => monitor::log("ERROR WebView2 script failed"),
                 s => {
                     if let Ok(opts) = serde_json::from_str(s) {
                         send(Action::Change(opts))
                     }
                 }
             })
-            .build_as_child(&Parent(h));
-        let Ok(v) = view else {
-            MessageBoxW(h,w!("Не удалось открыть интерфейс. Проверьте установку Microsoft Edge WebView2 Runtime."),w!("Traffic Limit"),MB_ICONERROR);
-            return;
+            .build(&Parent(h));
+        let v = match view {
+            Ok(view) => view,
+            Err(error) => {
+                monitor::log(&format!("ERROR WebView2 creation: {error}"));
+                MessageBoxW(h,w!("Не удалось открыть интерфейс. Проверьте установку Microsoft Edge WebView2 Runtime."),w!("Traffic Limit"),MB_ICONERROR);
+                return;
+            }
         };
         VIEW.set(Some(v));
         if !tray(h, NIM_ADD, None) || std::env::args().any(|a| a == "--show") {

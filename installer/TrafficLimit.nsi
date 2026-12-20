@@ -72,7 +72,10 @@ Section "Traffic Limit и служба" Core
     File "..\build\WebView2Loader.dll"
   !endif
   File "..\third_party\WinDivert\x64\WinDivert.dll"
+  ; 1.0.1 ships this same kernel driver. It may still be open while upgrading.
+  SetOverwrite off
   File "..\third_party\WinDivert\x64\WinDivert64.sys"
+  SetOverwrite on
   File /oname=WinDivert-LICENSE.txt "..\third_party\WinDivert\LICENSE"
   File "..\assets\fonts\OFL.txt"
   WriteUninstaller "$INSTDIR\Uninstall.exe"

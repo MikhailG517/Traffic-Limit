@@ -106,7 +106,7 @@ fn startup(enable: Option<bool>) -> io::Result<bool> {
     }
     Ok(key.get_value::<String, _>("TrafficLimit").is_ok())
 }
-fn log(text: &str) {
+pub(crate) fn log(text: &str) {
     let path = folder().join("traffic-limit.log");
     if fs::metadata(&path).is_ok_and(|v| v.len() > 2_000_000) {
         let _ = fs::rename(&path, path.with_extension("old"));

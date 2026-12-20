@@ -1,6 +1,6 @@
 [package]
 name = "traffic-limit"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 default-run = "traffic_limit"
 
@@ -19,7 +19,7 @@ chrono = {version = "0.4", features = ["serde"]}
 
 [target.'cfg(windows)'.dependencies]
 base64 = "0.22"
-wry = { version = "0.53", default-features = false, features = ["os-webview"] }
+wry = { version = "0.53", default-features = false, features = ["os-webview", "protocol"] }
 raw-window-handle = "0.6"
 winreg = "0.55"
 windows-sys = { version = "0.61", features = [

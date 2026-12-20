@@ -666,9 +666,21 @@ function draw() {
   if ($("edit")) $("edit").onclick = () => navigate(3);
   [dashboard, graphs, applications, options, options][page]();
 }
+let firstFramePending = true;
 window.receive = (m) => {
   model = m;
   draw();
+  if (firstFramePending && !document.hidden) {
+    firstFramePending = false;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const area = document.querySelector("section:not([hidden])");
+      if (!document.hidden && area?.clientWidth && area.clientHeight && $("quota").childElementCount) {
+        send("painted");
+      } else {
+        firstFramePending = true;
+      }
+    }));
+  }
   if (m.notice) {
     $("toast").textContent = m.notice;
     $("toast").hidden = false;
