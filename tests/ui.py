@@ -20,6 +20,16 @@ for token, font in [("__FONT__", "Medium"), ("__BOLD__", "ExtraBold")]:
         ).decode(),
     )
 
+
+def wait_event(page, event):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if page.evaluate("(event) => window.sent.includes(event)", event):
+            return
+        page.wait_for_timeout(30)
+    raise AssertionError((event, page.evaluate("window.sent")))
+
+
 with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM"))
     p = browser.new_page()
@@ -90,13 +100,28 @@ with sync_playwright() as pw:
             for n in [24, 24, 7, 31, 12]
         ],
     )
+    # A model delivered while running in the tray must not confirm a frame.
+    p.evaluate(
+        "Object.defineProperty(document, 'hidden', {value: true, configurable: true})"
+    )
     p.evaluate("m=>receive(m)", sample)
-    p.wait_for_function("sent.includes('painted')", timeout=3000)
+    p.evaluate(
+        "() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))"
+    )
+    assert not p.evaluate("sent.includes('painted')")
+    p.evaluate("delete document.hidden")
+    p.evaluate("m=>receive(m)", sample)
+    wait_event(p, "painted")
+    assert p.locator("#dashboard").is_visible()
+    assert p.locator("#totals").inner_text().strip()
     p.evaluate("document.fonts.ready")
     p.reload()
-    p.wait_for_function("sent.includes('ready')", timeout=3000)
+    wait_event(p, "ready")
     p.evaluate("m=>receive(m)", sample)
-    p.wait_for_function("sent.includes('painted')", timeout=3000)
+    wait_event(p, "painted")
+    assert p.locator("#dashboard").is_visible()
+    assert p.locator("#totals").inner_text().strip()
+    assert p.evaluate("sent") == ["ready", "painted"]
     for w, h in [(1200, 760), (960, 600), (800, 540)]:
         p.set_viewport_size(dict(width=w, height=h))
         for i in range(5):
