@@ -1,4 +1,6 @@
 pub mod block;
+#[cfg(windows)]
+pub mod rules;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -218,6 +220,8 @@ pub struct Snapshot {
     pub limits: Option<[u64; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_error: Option<LimitError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firewall: Option<block::Report>,
     pub apps: Counters,
     pub active: HashMap<String, (u32, u32)>,
 }
@@ -241,6 +245,8 @@ impl Snapshot {
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub enum Command {
+    // No target or rule data can be supplied by an IPC client.
+    RefreshBlocks,
     Read,
     Disable,
     Limit([u64; 2]),

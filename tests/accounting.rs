@@ -291,3 +291,99 @@ fn firewall_pair_is_idempotent() {
         assert_eq!(after, [true, true]);
     }
 }
+
+#[test]
+fn existing_edge_pair_restored_without_blocking_webview_or_other_copy() {
+    use std::collections::BTreeMap;
+    let edge = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+    let view = r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\msedgewebview2.exe";
+    let beta = r"D:\Edge Beta\msedge.exe";
+    let mut sessions = BTreeMap::new();
+    let pairs = BTreeMap::from([(edge.to_string(), [true, true])]);
+    let report = block::reconcile(
+        &mut sessions,
+        &pairs,
+        |x| *x == 4,
+        |p| {
+            assert_eq!(p, edge);
+            Ok(4)
+        },
+    );
+    assert_eq!(report.verified, [block::rule_name(edge, true)]);
+    assert!(!sessions.contains_key(view));
+    assert!(!sessions.contains_key(beta));
+    let wire = serde_json::to_string(&report).unwrap();
+    assert!(!wire.contains("Program Files"));
+    assert_eq!(report, serde_json::from_str(&wire).unwrap());
+    assert_eq!(
+        report,
+        block::reconcile(
+            &mut sessions,
+            &pairs,
+            |x| *x == 4,
+            |_| panic!("reinstalled active filters")
+        )
+    );
+}
+
+#[test]
+fn wfp_unconfirmed_is_not_success_and_retry_recovers() {
+    use std::collections::BTreeMap;
+    let path = r"C:\Edge\msedge.exe";
+    let pairs = BTreeMap::from([(path.into(), [true, true])]);
+    let mut sessions = BTreeMap::new();
+    for count in 0..4 {
+        let r = block::reconcile(&mut sessions, &pairs, |v| *v == 4, |_| Ok(count));
+        assert!(r.verified.is_empty());
+        assert_eq!(r.errors.len(), 1);
+        assert!(sessions.is_empty());
+    }
+    let r = block::reconcile(
+        &mut sessions,
+        &pairs,
+        |_| true,
+        |_| Err("WFP Add 0x00000005".into()),
+    );
+    assert_eq!(
+        r.errors[&block::rule_name(path, true)],
+        "WFP Add 0x00000005"
+    );
+    assert!(r.verified.is_empty());
+    sessions.insert(path.into(), 2);
+    let r = block::reconcile(&mut sessions, &pairs, |v| *v == 4, |_| Ok(4));
+    assert!(r.errors.is_empty());
+    assert_eq!(r.verified.len(), 1);
+}
+
+#[test]
+fn unblock_or_disabled_rule_releases_only_its_session() {
+    use std::collections::BTreeMap;
+    let edge = r"C:\Edge\msedge.exe";
+    let other = r"C:\Other\test.exe";
+    for pair in [[false, false], [false, true], [true, false]] {
+        let pairs = BTreeMap::from([(edge.into(), pair), (other.into(), [true, true])]);
+        let mut sessions = BTreeMap::from([(edge.into(), 1), (other.into(), 2)]);
+        let r = block::reconcile(&mut sessions, &pairs, |_| true, |_| panic!());
+        assert_eq!(r.verified, [block::rule_name(other, true)]);
+        assert_eq!(sessions, BTreeMap::from([(other.into(), 2)]));
+        block::reconcile(&mut sessions, &BTreeMap::new(), |_| true, |_| panic!());
+        assert!(sessions.is_empty());
+    }
+}
+
+#[test]
+fn refresh_ipc_cannot_specify_a_target() {
+    assert_eq!(
+        serde_json::to_string(&Command::RefreshBlocks).unwrap(),
+        r#""RefreshBlocks""#
+    );
+    assert!(serde_json::from_str::<Command>(r#"{"RefreshBlocks":"C:\\bad.exe"}"#).is_err());
+    let mut sessions = std::collections::BTreeMap::<String, usize>::new();
+    let invalid = [
+        (r"\\remote\edge.exe".into(), [true, true]),
+        ("*.exe".into(), [true, true]),
+    ]
+    .into();
+    let r = block::reconcile(&mut sessions, &invalid, |_| true, |_| panic!());
+    assert_eq!(r, block::Report::default());
+}

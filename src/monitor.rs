@@ -53,7 +53,10 @@ fn adapters() -> io::Result<(Counters, Vec<String>)> {
         Ok((result, names))
     }
 }
-fn request(cmd: &Command) -> io::Result<Snapshot> {
+pub(crate) fn request(cmd: &Command) -> io::Result<Snapshot> {
+    // The rules worker and the sampling loop share a single-instance pipe.
+    static IO: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _io = IO.lock().unwrap_or_else(|e| e.into_inner());
     // A previous connection may still be closing when settings or window
     // events arrive back-to-back. Only retry before writing the command.
     let opening = Instant::now();
@@ -225,6 +228,7 @@ pub fn run(rx: Receiver<Action>, visible: impl Fn() -> bool, notify: impl Fn(Upd
     let mut epoch = None;
     let mut previous_alerts = [String::new(), String::new()];
     let mut online = false;
+    let mut last_firewall = None;
     loop {
         let mut dirty = false;
         let mut notice = String::new();
@@ -356,6 +360,15 @@ pub fn run(rx: Receiver<Action>, visible: impl Fn() -> bool, notify: impl Fn(Upd
             }
         }
         let snap = reply.unwrap_or_default();
+        if online && last_firewall != snap.firewall {
+            if let Some(report) = &snap.firewall {
+                log(&format!(
+                    "INFO WFP активные фильтры IPv4/IPv6: {:?}, ошибки: {:?}, состояние: {:?}",
+                    report.verified, report.errors, report.error
+                ));
+            }
+            last_firewall = snap.firewall.clone();
+        }
         let mut live = std::collections::HashMap::new();
         if online {
             restore = false;
@@ -457,7 +470,7 @@ pub fn run(rx: Receiver<Action>, visible: impl Fn() -> bool, notify: impl Fn(Upd
                "charts": state.ledger.charts(date), "session": session,
                "since": since.format("%H:%M").to_string(), "speed": speed,
                "history": history, "apps": rows, "notice": notice,
-               "online": online, "driver": snap.driver, "adapters": names, "net": net_ok
+               "firewall": snap.firewall, "online": online, "driver": snap.driver, "adapters": names, "net": net_ok
             })
         } else {
             Value::Null

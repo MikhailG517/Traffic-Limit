@@ -5,11 +5,11 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, mem::size_of, path::Path, sync::mpsc};
 use traffic_limit::block::*;
 use windows::{
-    core::{Error, Interface, Result, BSTR},
+    core::{Error, Result, BSTR},
     Win32::{
         Foundation::{E_FAIL, VARIANT_TRUE},
         NetworkManagement::WindowsFirewall::*,
-        System::{Com::*, Ole::IEnumVARIANT, Variant::VARIANT},
+        System::Com::*,
     },
 };
 use windows_sys::{
@@ -23,52 +23,7 @@ use windows_sys::{
     },
 };
 
-use crate::desktop::Apartment;
-
-unsafe fn policy() -> Result<INetFwPolicy2> {
-    CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER)
-}
-type Blocks = BTreeMap<String, [bool; 2]>;
-
-// Enumerate on demand, never on a sampling tick. Discover partial pairs too,
-// so users can remove them even after an interrupted update or a file move.
-unsafe fn list(rules: &INetFwRules) -> Result<Blocks> {
-    let iter: IEnumVARIANT = rules._NewEnum()?.cast()?;
-    let mut found = Blocks::new();
-    loop {
-        let mut item = [VARIANT::default()];
-        let mut n = 0;
-        iter.Next(&mut item, &mut n).ok()?;
-        if n == 0 {
-            break;
-        }
-        let rule: INetFwRule = IDispatch::try_from(&item[0])?.cast()?;
-        let name = rule.Name()?.to_string();
-        if !name.starts_with("Traffic Limit [") {
-            continue;
-        }
-        let path = rule.ApplicationName()?.to_string();
-        let out = name.ends_with(" OUT");
-        if owned(&path, out, &name, &rule.Description()?.to_string()) {
-            found.entry(path).or_default()[out as usize] = active(&rule, out)?;
-        }
-    }
-    Ok(found)
-}
-fn direction(out: bool) -> NET_FW_RULE_DIRECTION {
-    if out {
-        NET_FW_RULE_DIR_OUT
-    } else {
-        NET_FW_RULE_DIR_IN
-    }
-}
-unsafe fn active(r: &INetFwRule, out: bool) -> Result<bool> {
-    Ok(r.Enabled()? == VARIANT_TRUE
-        && r.Action()? == NET_FW_ACTION_BLOCK
-        && r.Direction()? == direction(out)
-        && r.Protocol()? == NET_FW_IP_PROTOCOL_ANY.0
-        && r.Profiles()? & 7 == 7)
-}
+use traffic_limit::rules::*;
 
 fn fail() -> Error {
     Error::from_hresult(E_FAIL)
@@ -118,22 +73,6 @@ unsafe fn add(rules: &INetFwRules, path: &str, out: bool) -> Result<()> {
         return Err(checked.err().unwrap_or_else(fail));
     }
     Ok(())
-}
-unsafe fn enabled(policy: &INetFwPolicy2) -> Result<bool> {
-    if policy.LocalPolicyModifyState()? != NET_FW_MODIFY_STATE_OK {
-        return Ok(false);
-    }
-    let profiles = policy.CurrentProfileTypes()?;
-    for profile in [
-        NET_FW_PROFILE2_DOMAIN,
-        NET_FW_PROFILE2_PRIVATE,
-        NET_FW_PROFILE2_PUBLIC,
-    ] {
-        if profiles & profile.0 != 0 && policy.get_FirewallEnabled(profile)? != VARIANT_TRUE {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 unsafe fn apply(cmd: &str, path: &str) -> Result<i32> {
     let _apartment = Apartment::open()?;
@@ -310,6 +249,7 @@ struct Selection {
 impl Selection {
     unsafe fn handle(&mut self, req: Request, hwnd: isize) -> Result<String> {
         let mut message = String::new();
+        let refresh = !matches!(req, Request::Browse);
         match req {
             Request::List => {
                 self.paths.clear();
@@ -340,7 +280,20 @@ impl Selection {
                     self.rules.keys().nth(index)
                 }
                 .ok_or_else(fail)?;
-                message = match elevate(path, block, hwnd)? {
+                let action = if block {
+                    "блокировка"
+                } else {
+                    "разблокировка"
+                };
+                let exe = path.rsplit('\\').next().unwrap_or_default();
+                let id = rule_name(path, true);
+                let result = elevate(path, block, hwnd);
+                let code = result
+                    .as_ref()
+                    .copied()
+                    .unwrap_or_else(|e| e.code().0 as u32);
+                crate::monitor::log(&format!("INFO {action} {exe} {id}, результат 0x{code:08X}"));
+                message = match result? {
                     0 if block => "Правила блокировки добавлены".into(),
                     0 => "Правила блокировки удалены".into(),
                     1 => "Запрос прав администратора отменён".into(),
@@ -354,6 +307,37 @@ impl Selection {
         }
         let fw = policy()?;
         self.rules = list(&fw.Rules()?)?;
+        if refresh {
+            if let Err(e) = crate::monitor::request(&traffic_limit::Command::RefreshBlocks) {
+                crate::monitor::log(&format!("WARN Запрос проверки WFP: {e}"));
+            }
+            let live_paths = if self.name.is_empty() {
+                vec![]
+            } else {
+                running(&self.name)
+            };
+            for (path, pair) in &self.rules {
+                let exe = path.rsplit('\\').next().unwrap_or_default();
+                if self.name.is_empty() || same_name(path, &self.name) {
+                    let matched = live_paths
+                        .iter()
+                        .any(|p| p.to_lowercase() == path.to_lowercase());
+                    let live = if self.name.is_empty() {
+                        "не проверялся"
+                    } else if matched {
+                        "совпадает"
+                    } else {
+                        "не найден"
+                    };
+                    crate::monitor::log(&format!(
+                        "INFO Правила {exe} {} IN={} OUT={}, путь процесса {live}",
+                        rule_name(path, true),
+                        pair[0],
+                        pair[1]
+                    ));
+                }
+            }
+        }
         Ok(message)
     }
 }
@@ -374,9 +358,10 @@ pub fn start(hwnd: isize, notify: impl Fn(Value) + Send + 'static) -> mpsc::Sync
                 });
             match result {
                 Ok(message) => notify(
-                    json!({"name":state.name,"paths":state.paths,"rules":state.rules.iter().map(|(path,pair)| (path,pair==&[true,true])).collect::<Vec<_>>(),"message":message}),
+                    json!({"name":state.name,"paths":state.paths,"rules":state.rules.iter().map(|(path,pair)| (path,pair==&[true,true],rule_name(path,true))).collect::<Vec<_>>(),"message":message}),
                 ),
                 Err(e) => {
+                    crate::monitor::log(&format!("ERROR Правила Windows 0x{:08X}", e.code().0));
                     state = Selection::default();
                     notify(
                         json!({"error":format!("Не удалось проверить правила брандмауэра Windows (0x{:08X})",e.code().0)}),

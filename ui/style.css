@@ -1376,3 +1376,10 @@ body:has(#applications:not([hidden])) #toast {
     font-size: 11px;
   }
 }
+
+.rule small[data-rule] {
+  color: var(--up);
+}
+.rule small.confirmed[data-rule] {
+  color: var(--green);
+}

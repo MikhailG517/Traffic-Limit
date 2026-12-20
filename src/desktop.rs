@@ -8,18 +8,7 @@ use windows::{
     },
 };
 
-pub struct Apartment;
-impl Apartment {
-    pub fn open() -> Result<Self> {
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? }
-        Ok(Self)
-    }
-}
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        unsafe { CoUninitialize() }
-    }
-}
+use traffic_limit::rules::Apartment;
 
 pub fn launch() -> Result<()> {
     let path = std::env::current_exe()?;

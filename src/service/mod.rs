@@ -1,5 +1,6 @@
 mod divert;
 mod owners;
+mod wfp;
 use std::{
     ptr::null_mut,
     sync::atomic::{AtomicBool, Ordering},
@@ -89,6 +90,7 @@ unsafe fn serve() -> u32 {
     if pipe == INVALID_HANDLE_VALUE {
         return err;
     }
+    let guard = wfp::Guard::start();
     let monitor = owners::Monitor::new();
     let mut snap = Snapshot {
         epoch: std::time::SystemTime::now()
@@ -118,6 +120,7 @@ unsafe fn serve() -> u32 {
             if ReadFile(pipe, data.as_mut_ptr(), 256, &mut len, null_mut()) != 0 {
                 if let Ok(cmd) = serde_json::from_slice::<Command>(&data[..len as usize]) {
                     match cmd {
+                        Command::RefreshBlocks => guard.refresh(),
                         Command::Disable => {
                             limiter = None;
                             snap.limit_error = None;
@@ -142,6 +145,7 @@ unsafe fn serve() -> u32 {
                         refreshed = Some(Instant::now())
                     }
                     monitor.prepare(&mut snap, refresh);
+                    snap.firewall = guard.status();
                     snap.limits = limiter.as_ref().map(|l| l.0);
                     if let Ok(body) = serde_json::to_vec(&snap) {
                         let mut written = 0;

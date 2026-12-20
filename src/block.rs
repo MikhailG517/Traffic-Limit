@@ -71,3 +71,50 @@ pub fn install_pair<E>(
     }
     Ok(())
 }
+
+use std::collections::BTreeMap;
+
+/// The UI can match rule identifiers without disclosing paths over the service pipe.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Report {
+    pub verified: Vec<String>,
+    pub errors: BTreeMap<String, String>,
+    pub error: Option<String>,
+}
+
+/// Each value owns a dynamic session. Dropping it removes all four filters.
+/// A change or failure for one path must never tear down unrelated sessions.
+pub fn reconcile<T>(
+    sessions: &mut BTreeMap<String, T>,
+    pairs: &BTreeMap<String, [bool; 2]>,
+    mut verify: impl FnMut(&T) -> bool,
+    mut install: impl FnMut(&str) -> Result<T, String>,
+) -> Report {
+    let mut report = Report::default();
+    sessions.retain(|path, guard| pairs.get(path) == Some(&[true, true]) && verify(guard));
+    for (path, pair) in pairs {
+        if *pair != [true, true] || !valid_path(path) {
+            continue;
+        }
+        let id = rule_name(path, true);
+        if !sessions.contains_key(path) {
+            match install(path) {
+                Ok(guard) if verify(&guard) => {
+                    sessions.insert(path.clone(), guard);
+                }
+                Ok(_) => {
+                    report
+                        .errors
+                        .insert(id, "не прошла проверка фильтров WFP".into());
+                    continue;
+                }
+                Err(e) => {
+                    report.errors.insert(id, e);
+                    continue;
+                }
+            }
+        }
+        report.verified.push(id);
+    }
+    report
+}

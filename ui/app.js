@@ -612,6 +612,36 @@ $("allRules").onclick = () => openRules("");
 $("closeRules").onclick = () => $("ruleDialog").close();
 $("browse").onclick = () => firewall({ op: "browse" });
 
+function ruleState(index) {
+  const [, complete, id] = rules[index];
+  if (!complete)
+    return "Неполная пара правил. Снимите и задайте блокировку заново";
+  if (!model?.online) return "Нет связи со службой. Фильтры не подтверждены";
+  const report = model.firewall;
+  if (!report) return "Нет подтверждения от службы";
+  if (report.error) return report.error;
+  if (report.errors?.[id]) return report.errors[id];
+  return report.verified?.includes(id)
+    ? "Фильтры активны · IPv4 и IPv6"
+    : "Фильтры ещё не подтверждены";
+}
+function syncRules() {
+  $("ruleItems")
+    .querySelectorAll("[data-rule]")
+    .forEach((node) => {
+      const i = +node.dataset.rule;
+      node.textContent = ruleState(i);
+      node.classList.toggle(
+        "confirmed",
+        !!(
+          rules[i][1] &&
+          model?.online &&
+          model.firewall?.verified?.includes(rules[i][2])
+        ),
+      );
+    });
+}
+
 window.firewallResult = (result) => {
   pending = false;
   rules = result.rules || [];
@@ -625,16 +655,13 @@ window.firewallResult = (result) => {
   $("browse").hidden = !!result.error || !ruleName;
   $("browse").disabled = false;
   if (result.error) return;
-  function entry(path, index, block, complete) {
+  function entry(path, index, block) {
     const row = document.createElement("div");
     row.className = "line rule";
     const text = document.createElement("div");
     const status = document.createElement("small");
-    status.textContent = block
-      ? "Выберите файл для блокировки"
-      : complete
-        ? "Блокировка установлена"
-        : "Неполная блокировка";
+    if (block) status.textContent = "Выберите файл для блокировки";
+    else status.dataset.rule = index;
     text.append(status, document.createTextNode(path));
     const action = document.createElement("button");
     action.textContent = block ? "Заблокировать" : "Разблокировать";
@@ -643,14 +670,25 @@ window.firewallResult = (result) => {
     row.append(text, action);
     list.append(row);
   }
-  rules.forEach(([path, complete], i) => {
+  rules.forEach(([path], i) => {
     if (!ruleName || file(path) === ruleName.toLowerCase())
-      entry(path, i, false, complete);
+      entry(path, i, false);
   });
   paths.forEach((path, i) => {
     if (!rules.some(([p]) => p.toLowerCase() === path.toLowerCase()))
       entry(path, i, true);
   });
+  syncRules();
+  if (
+    ruleName &&
+    hasRule(ruleName) &&
+    paths.some(
+      (path) => !rules.some(([p]) => p.toLowerCase() === path.toLowerCase()),
+    )
+  ) {
+    $("ruleStatus").textContent +=
+      " Другая копия программы не заблокирована. Проверьте путь к EXE.";
+  }
   if (!list.childElementCount)
     list.textContent = ruleName
       ? "Программа не запущена или её путь недоступен. Выберите EXE вручную."
@@ -758,7 +796,7 @@ function applications() {
           '">' +
           esc(name) +
           "<small>" +
-          (hasRule(name) ? "Есть блокировка" : info) +
+          (hasRule(name) ? "Есть правило" : info) +
           '<span class="share"><i style="width:' +
           (100 * f[5]) / max +
           '%"></i></span></small></div></div><span class="down">' +
@@ -987,6 +1025,7 @@ function draw() {
 let firstFramePending = true;
 window.receive = (m) => {
   model = m;
+  if ($("ruleDialog").open) syncRules();
   draw();
   if (firstFramePending && !document.hidden) {
     firstFramePending = false;

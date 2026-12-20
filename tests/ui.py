@@ -64,7 +64,7 @@ with sync_playwright() as pw:
     scales = [1, 3, 7, 12, 24]
     t = int(time.time()) * 1000
     sample = dict(
-        version="1.0.5",
+        version="1.0.6",
         settings=dict(
             traySpeed=True,
             monthlyLimit=300,
@@ -184,7 +184,7 @@ with sync_playwright() as pw:
     assert p.locator("#edges .top").is_hidden()
     p.evaluate("setMaximized(false)")
     assert p.locator("#edges .top").is_visible()
-    assert "1.0.5" in p.locator("#version").inner_text()
+    assert "1.0.6" in p.locator("#version").inner_text()
     p.locator("#traySpeed").click()
     assert not json.loads(p.evaluate("sent.at(-1)"))["traySpeed"]
     p.locator("nav button").nth(3).click()
@@ -243,7 +243,7 @@ with sync_playwright() as pw:
     p.locator("#ruleItems button").last.click()
     fw("block", index=1)
     assert p.locator("#ruleItems button").last.is_disabled()
-    rules = [[r"C:\apps\alt.exe", True], [paths[1], True]]
+    rules = [[r"C:\apps\alt.exe", True, "other"], [paths[1], True, "selected"]]
     reply(
         name="chrome.exe",
         paths=paths,
@@ -251,6 +251,20 @@ with sync_playwright() as pw:
         message="Правила блокировки добавлены",
     )
     assert p.locator("#ruleItems button").first.inner_text() == "Разблокировать"
+    state = p.locator("#ruleItems [data-rule]").first
+    assert "Нет подтверждения" in state.inner_text()
+    assert "Другая копия" in p.inner_text("#ruleStatus")
+    sample["firewall"] = dict(
+        verified=["other"], errors={"selected": "WFP Add 0x00000005"}
+    )
+    p.evaluate("m=>receive(m)", sample)
+    assert "0x00000005" in state.inner_text()
+    sample["firewall"] = dict(verified=["selected"], errors={})
+    p.evaluate("m=>receive(m)", sample)
+    assert "IPv4 и IPv6" in state.inner_text()
+    p.evaluate("m=>receive({...m,online:false})", sample)
+    assert "Нет связи" in state.inner_text()
+    p.evaluate("m=>receive(m)", sample)
     p.click("#closeRules")
     p.fill("#search", "Закрыто")
     assert p.locator("#blockApp").is_disabled()
@@ -275,6 +289,24 @@ with sync_playwright() as pw:
     reply(rules=[[long_path, False]] * 30)
     assert p.evaluate("ruleItems.scrollWidth <= ruleItems.clientWidth+1")
     assert p.locator("#ruleItems button").last.inner_text() == "Разблокировать"
+    p.click("#closeRules")
+    p.evaluate("m=>receive(m)", sample)
+    p.click("#allRules")
+    reply(
+        rules=[
+            [
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                True,
+                "edge",
+            ]
+        ]
+    )
+    assert "не подтверждены" in state.inner_text()
+    sample["firewall"] = dict(verified=["edge"], errors={})
+    p.evaluate("m=>receive(m)", sample)
+    assert "Фильтры активны" in state.inner_text()
+    if os.getenv("PREVIEW"):
+        p.screenshot(path=f"{os.environ['PREVIEW']}/edge.png")
     p.click("#closeRules")
     p.evaluate("m=>receive(m)", sample)
     for i, scale in enumerate(scales):
