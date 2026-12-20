@@ -35,7 +35,7 @@ Function .onInit
   SetRegView 64
   StrCpy $INSTDIR "$PROGRAMFILES64\Traffic Limit"
   IfFileExists "$INSTDIR\unins000.exe" 0 done
-    MessageBox MB_YESNO|MB_ICONQUESTION "Обнаружен Traffic Limit 1.0.0. Завершите программу в трее. Запустить мастер удаления прежней версии? Данные профиля будут сохранены." IDYES removeOld
+    MessageBox MB_YESNO|MB_ICONQUESTION "Обнаружен Traffic Limit 1.0.0. Запустить мастер удаления прежней версии? Данные профиля будут сохранены." IDYES removeOld
     Abort
   removeOld:
     ExecWait '"$INSTDIR\unins000.exe" /NORESTART' $0
@@ -46,18 +46,67 @@ Function .onInit
   done:
 FunctionEnd
 
+; 1.0.1 and later handle WM_APP + 13 by saving state and leaving the
+; message loop. WM_CLOSE and the title bar X intentionally hide to tray.
+!define TL_EXIT 0x800D
 !macro StopService
-  retry:
-  FindWindow $0 "TrafficLimit.Rust.Window"
-  ${If} $0 != 0
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Завершите Traffic Limit через меню в трее и нажмите «Повторить»." IDRETRY retry
+  closeApp:
+    FindWindow $0 "TrafficLimit.Rust.Window"
+    StrCmp $0 0 stopSvc
+    System::Call 'user32::GetWindowThreadProcessId(p r0, *i .r1) i .r2'
+    StrCmp $2 0 closeError
+    System::Call 'kernel32::OpenProcess(i 0x101000, i 0, i r1) p .r2'
+    StrCmp $2 0 closeError
+    ; Check the executable and wait on the process, not on the hidden window.
+    System::Call 'kernel32::QueryFullProcessImageNameW(p r2, i 0, w .r3, *i ${NSIS_MAX_STRLEN}) i .r4'
+    StrCmp $4 0 closeHandleError
+    StrCmp $3 "$INSTDIR\traffic_limit.exe" 0 closeHandleError
+    DetailPrint "Завершение Traffic Limit и сохранение статистики…"
+    System::Call 'user32::PostMessageW(p r0, i ${TL_EXIT}, p 0, p 0) i .r4'
+    StrCmp $4 0 closeHandleError
+    System::Call 'kernel32::WaitForSingleObject(p r2, i 15000) i .r4'
+    System::Call 'kernel32::CloseHandle(p r2)'
+    StrCmp $4 0 closeApp closeError
+  closeHandleError:
+    System::Call 'kernel32::CloseHandle(p r2)'
+  closeError:
+    FindWindow $0 "TrafficLimit.Rust.Window"
+    StrCmp $0 0 stopSvc
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Traffic Limit не удалось завершить автоматически. Проверьте приложение и повторите попытку." /SD IDCANCEL IDRETRY closeApp
+    SetErrorLevel 1
     Abort
-  ${EndIf}
-  nsExec::Exec '"$SYSDIR\sc.exe" stop TrafficLimitService'
-  Pop $0
-  ${If} $0 == 0
-    Sleep 1800
-  ${EndIf}
+  stopSvc:
+    System::Call 'advapi32::OpenSCManagerW(p 0, p 0, i 1) p .r0'
+    StrCmp $0 0 serviceError
+    System::Call 'advapi32::OpenServiceW(p r0, w "TrafficLimitService", i 4) p .r1 ?e'
+    Pop $2
+    System::Call 'advapi32::CloseServiceHandle(p r0)'
+    ${If} $1 == 0
+      StrCmp $2 1060 stopped serviceError
+    ${EndIf}
+    nsExec::Exec '"$SYSDIR\sc.exe" stop TrafficLimitService'
+    Pop $0
+    System::Alloc 28
+    Pop $3
+    StrCpy $5 100
+  checkSvc:
+    System::Call 'advapi32::QueryServiceStatus(p r1, p r3) i .r2'
+    StrCpy $4 0
+    StrCmp $2 0 finishWait
+    System::Call '*$3(i, i .r4)'
+    StrCmp $4 1 finishWait
+    Sleep 150
+    IntOp $5 $5 - 1
+    IntCmp $5 0 finishWait finishWait checkSvc
+  finishWait:
+    System::Free $3
+    System::Call 'advapi32::CloseServiceHandle(p r1)'
+    StrCmp $4 1 stopped
+  serviceError:
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Не удалось дождаться остановки службы Traffic Limit. Повторить?" /SD IDCANCEL IDRETRY stopSvc
+    SetErrorLevel 1
+    Abort
+  stopped:
 !macroend
 
 Section "Traffic Limit и служба" Core
@@ -77,6 +126,7 @@ Section "Traffic Limit и служба" Core
   File "..\third_party\WinDivert\x64\WinDivert64.sys"
   SetOverwrite on
   File /oname=WinDivert-LICENSE.txt "..\third_party\WinDivert\LICENSE"
+  File "..\assets\fonts\MaterialIcons-LICENSE.txt"
   File "..\assets\fonts\OFL.txt"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKLM "${ROOT}" "DisplayName" "Traffic Limit"
@@ -131,6 +181,7 @@ Section "Uninstall"
   Delete "$INSTDIR\WinDivert.dll"
   Delete /REBOOTOK "$INSTDIR\WinDivert64.sys"
   Delete "$INSTDIR\WinDivert-LICENSE.txt"
+  Delete "$INSTDIR\MaterialIcons-LICENSE.txt"
   Delete "$INSTDIR\OFL.txt"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"

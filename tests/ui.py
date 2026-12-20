@@ -9,10 +9,16 @@ html = (root / "ui/index.html").read_text()
 for key, path in [
     ("/*STYLE*/", "ui/style.css"),
     ("/*SCRIPT*/", "ui/app.js"),
-    ("<!--BRAND-->", "assets/brand/traffic_limit.svg"),
+    ("<!--BRAND-->", "assets/brand/traffic_limit_animated.svg"),
 ]:
     html = html.replace(key, (root / path).read_text())
-for token, font in [("__FONT__", "Medium"), ("__BOLD__", "ExtraBold")]:
+for token, font in [
+    ("__REGULAR__", "Regular"),
+    ("__SEMI__", "SemiBold"),
+    ("__STRONG__", "Bold"),
+    ("__FONT__", "Medium"),
+    ("__BOLD__", "ExtraBold"),
+]:
     html = html.replace(
         token,
         base64.b64encode(
@@ -58,7 +64,7 @@ with sync_playwright() as pw:
     scales = [1, 3, 7, 12, 24]
     t = int(time.time()) * 1000
     sample = dict(
-        version="1.0.2",
+        version="1.0.3",
         settings=dict(
             traySpeed=True,
             monthlyLimit=300,
@@ -122,7 +128,14 @@ with sync_playwright() as pw:
     assert p.locator("#dashboard").is_visible()
     assert p.locator("#totals").inner_text().strip()
     assert p.evaluate("sent") == ["ready", "painted"]
-    for w, h in [(1200, 760), (960, 600), (800, 540)]:
+    for w, h in [
+        (1360, 860),
+        (1280, 820),
+        (980, 680),
+        (1200, 760),
+        (960, 600),
+        (800, 540),
+    ]:
         p.set_viewport_size(dict(width=w, height=h))
         for i in range(5):
             p.locator("nav button").nth(i).click()
@@ -133,14 +146,52 @@ with sync_playwright() as pw:
                 "Ограничения",
                 "Настройки",
             ]
+            assert p.evaluate(
+                "document.querySelector('aside').offsetHeight===innerHeight"
+            )
             if os.getenv("PREVIEW"):
+                p.wait_for_timeout(380)
                 p.screenshot(path=f"{os.environ['PREVIEW']}/{w}-{i}.png")
             assert p.evaluate(
                 'document.body.scrollWidth <= innerWidth && document.querySelector("main").scrollWidth <= document.querySelector("main").clientWidth+1'
             ), (w, i)
-    assert "1.0.2" in p.locator("#version").inner_text()
+    assert p.evaluate(
+        "downsample(Array.from({length:3600},(_,i)=>[i*1000,[i===8?44:0,i===9?10:0]]),3600)[0][1]"
+    ) == [44, 10]
+    p.set_viewport_size(dict(width=1360, height=860))
+    p.locator("#theme button").nth(1).click()
+    assert json.loads(p.evaluate("sent.at(-1)"))["themeMode"] == "light"
+    sample["settings"]["themeMode"] = "light"
+    p.evaluate("m=>receive(m)", sample)
+    assert p.evaluate("document.documentElement.classList.contains('light')")
+    p.locator("nav button").first.click()
+    if os.getenv("PREVIEW"):
+        p.wait_for_timeout(450)
+        p.screenshot(path=f"{os.environ['PREVIEW']}/light.png")
+    sample["settings"]["themeMode"] = "dark"
+    p.evaluate("m=>receive(m)", sample)
+    p.locator("nav button").last.click()
+    for key in ["minimize", "maximize", "hide"]:
+        p.click("#" + key)
+        assert p.evaluate("sent.at(-1)") == "frame:" + key
+    p.dblclick("#drag")
+    assert p.evaluate("sent.at(-1)") == "frame:maximize"
+    p.evaluate("setMaximized(true)")
+    assert p.locator("#maximize").get_attribute("title") == "Восстановить"
+    assert p.locator("#edges .top").is_hidden()
+    p.evaluate("setMaximized(false)")
+    assert p.locator("#edges .top").is_visible()
+    assert "1.0.3" in p.locator("#version").inner_text()
     p.locator("#traySpeed").click()
     assert not json.loads(p.evaluate("sent.at(-1)"))["traySpeed"]
+    p.locator("nav button").nth(3).click()
+    assert p.locator("#monthlyLimit").input_value() == "300"
+    p.locator("#range0").press("ArrowRight")
+    result = json.loads(p.evaluate("sent.at(-1)"))
+    assert result["downloadLimit"] == 15.1 and result["monthlyLimit"] == 300, result
+    p.fill("#uploadLimit", "27.5")
+    p.press("#uploadLimit", "Enter")
+    assert json.loads(p.evaluate("sent.at(-1)"))["uploadLimit"] == 27.5
     p.locator("nav button").nth(2).click()
     for i, scale in enumerate(scales):
         p.locator("#filters button").nth(i).click()

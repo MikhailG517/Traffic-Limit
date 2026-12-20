@@ -12,8 +12,9 @@ use windows_sys::{
     core::w,
     Win32::{
         Foundation::*,
+        Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST},
         System::{Com::*, LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
-        UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*},
+        UI::{HiDpi::*, Input::KeyboardAndMouse::ReleaseCapture, Shell::*, WindowsAndMessaging::*},
     },
 };
 use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
@@ -23,8 +24,10 @@ const WEBVIEW_PAGE: &str = "https://trafficlimit.localhost/";
 const CLASS: *const u16 = w!("TrafficLimit.Rust.Window");
 const TRAY: u32 = WM_APP + 10;
 const UPDATE: u32 = WM_APP + 11;
+// Installer protocol since 1.0.1. WM_CLOSE only hides the window.
 const QUIT: u32 = WM_APP + 13;
 const SHOW: u32 = WM_APP + 12;
+const FRAME: u32 = WM_APP + 14;
 static TX: OnceLock<mpsc::Sender<Action>> = OnceLock::new();
 thread_local! {
  static PAINTED:Cell<bool>=const{Cell::new(false)};
@@ -180,12 +183,83 @@ unsafe fn check_startup(h: HWND) {
         ShowWindow(h,SW_HIDE);
     }
 }
+// Keep the native resizable/maximizable window but let the embedded page
+// draw the whole frame. A maximized Win32 window extends past the work area.
+unsafe fn client_area(h: HWND, lp: LPARAM) {
+    if IsZoomed(h) != 0 {
+        // For both forms of WM_NCCALCSIZE, the proposed RECT is first.
+        let rect = &mut *(lp as *mut RECT);
+        let monitor = MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &mut info) != 0 {
+            *rect = info.rcWork;
+        }
+    }
+}
+
+unsafe fn window_command(h: HWND, cmd: &str) {
+    let code = match cmd {
+        "hide" => {
+            PostMessageW(h, WM_CLOSE, 0, 0);
+            return;
+        }
+        "minimize" => SC_MINIMIZE,
+        "maximize" if IsZoomed(h) != 0 => SC_RESTORE,
+        "maximize" => SC_MAXIMIZE,
+        "drag" => {
+            ReleaseCapture();
+            SC_MOVE | HTCAPTION
+        }
+        _ => {
+            // Ordered like the eight WMSZ_* constants. Never accept arbitrary messages.
+            let Some(edge) = [
+                "left",
+                "right",
+                "top",
+                "topLeft",
+                "topRight",
+                "bottom",
+                "bottomLeft",
+                "bottomRight",
+            ]
+            .iter()
+            .position(|&e| e == cmd) else {
+                return;
+            };
+            if IsZoomed(h) != 0 {
+                return;
+            }
+            ReleaseCapture();
+            SC_SIZE | (edge as u32 + 1)
+        }
+    };
+    let mut pt = POINT::default();
+    GetCursorPos(&mut pt);
+    let xy = (pt.x as u16 as usize) | ((pt.y as u16 as usize) << 16);
+    PostMessageW(h, WM_SYSCOMMAND, code as usize, xy as isize);
+}
 unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     match msg {
         WM_TIMER if wp == LOAD_TIMER => check_startup(h),
-        WM_SIZE if wp != SIZE_MINIMIZED as usize && !PAINTED.get() && IsWindowVisible(h) != 0 => {
-            SetTimer(h, LOAD_TIMER, 12_000, None);
+        WM_NCCALCSIZE => client_area(h, lp),
+        WM_SIZE if wp != SIZE_MINIMIZED as usize => {
+            PostMessageW(h, FRAME, 0, 0);
+            if !PAINTED.get() && IsWindowVisible(h) != 0 {
+                SetTimer(h, LOAD_TIMER, 12_000, None);
+            }
         }
+        FRAME => VIEW.with_borrow(|v| {
+            if let Some(view) = v {
+                let _ = view.evaluate_script(if IsZoomed(h) != 0 {
+                    "window.setMaximized?.(true)"
+                } else {
+                    "window.setMaximized?.(false)"
+                });
+            }
+        }),
         WM_DPICHANGED => {
             let r = *(lp as *const RECT);
             SetWindowPos(
@@ -200,8 +274,8 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: usize, lp: isize) -> 
         }
         WM_GETMINMAXINFO => {
             (*(lp as *mut MINMAXINFO)).ptMinTrackSize = POINT {
-                x: (800 * GetDpiForWindow(h) as i32 / 96).max(800),
-                y: (560 * GetDpiForWindow(h) as i32 / 96).max(560),
+                x: (980 * GetDpiForWindow(h) as i32 / 96).max(980),
+                y: (680 * GetDpiForWindow(h) as i32 / 96).max(680),
             };
         }
         TRAY => match lp as u32 {
@@ -237,7 +311,19 @@ fn html() -> String {
         .replace("/*SCRIPT*/", include_str!("../ui/app.js"))
         .replace(
             "<!--BRAND-->",
-            include_str!("../assets/brand/traffic_limit.svg"),
+            include_str!("../assets/brand/traffic_limit_animated.svg"),
+        )
+        .replace(
+            "__REGULAR__",
+            &STANDARD.encode(include_bytes!("../assets/fonts/Manrope-Regular.ttf")),
+        )
+        .replace(
+            "__SEMI__",
+            &STANDARD.encode(include_bytes!("../assets/fonts/Manrope-SemiBold.ttf")),
+        )
+        .replace(
+            "__STRONG__",
+            &STANDARD.encode(include_bytes!("../assets/fonts/Manrope-Bold.ttf")),
         )
         .replace(
             "__FONT__",
@@ -274,8 +360,8 @@ pub fn run() {
         RESTART.set(RegisterWindowMessageW(w!("TaskbarCreated")));
         let mut work = RECT::default();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0);
-        let width = (1220 * GetDpiForSystem() as i32 / 96).min(work.right - work.left);
-        let height = (804 * GetDpiForSystem() as i32 / 96).min(work.bottom - work.top);
+        let width = (1280 * GetDpiForSystem() as i32 / 96).min(work.right - work.left);
+        let height = (820 * GetDpiForSystem() as i32 / 96).min(work.bottom - work.top);
         let h = CreateWindowExW(
             0,
             CLASS,
@@ -293,6 +379,15 @@ pub fn run() {
         if h.is_null() {
             return;
         }
+        SetWindowPos(
+            h,
+            null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
         let (tx, rx) = mpsc::channel();
         let _ = TX.set(tx);
         let (updates, inbox) = mpsc::channel();
@@ -341,6 +436,7 @@ pub fn run() {
             })
             .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
             .with_ipc_handler(move |req| match req.body().as_str() {
+                cmd if cmd.starts_with("frame:") => window_command(id as HWND, &cmd[6..]),
                 "quit" => {
                     PostMessageW(id as HWND, QUIT, 0, 0);
                 }
@@ -350,6 +446,7 @@ pub fn run() {
                 "toggle" => send(Action::Toggle),
                 "ready" => {
                     monitor::log("INFO WebView2 script ready");
+                    PostMessageW(id as HWND, FRAME, 0, 0);
                     send(Action::Refresh)
                 }
                 "painted" => {

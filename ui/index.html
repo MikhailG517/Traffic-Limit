@@ -14,7 +14,13 @@
 <button id="quota" class="card" data-page="3"></button>
 </aside>
 <main>
-<header><div><h1>Обзор</h1><p id="subtitle">Подключение…</p></div><div id="status"></div></header>
+<div id="titlebar" role="toolbar" aria-label="Управление окном">
+<div id="drag"></div>
+<button id="minimize" title="Свернуть" aria-label="Свернуть"></button>
+<button id="maximize" title="Развернуть" aria-label="Развернуть"></button>
+<button id="hide" title="Скрыть в трей" aria-label="Скрыть в трей"></button>
+</div>
+<header><div><h1>Обзор</h1><p id="subtitle">Подключение…</p></div><div id="status"></div><button hidden id="reset" title="Сбросить статистику" aria-label="Сбросить статистику"></button></header>
 <section id="dashboard"><div class="top">
 <article id="meter" class="card"></article>
 <article class="card plot"><div class="line"><h2>Скорость за 5 минут</h2><div class="legend"></div></div><div class="canvas" id="quick"></div></article>
@@ -22,9 +28,9 @@
 <article class="card plot"><div class="line"><h2>Сегодня по часам</h2><small id="adapter"></small></div><div class="canvas" id="today"></div></article>
 </section>
 <section hidden id="graphs">
-<article class="card plot"><div class="line"><h2>Скорость соединения</h2><div class="legend"></div><div class="group" id="windows"></div></div><div id="speed" class="canvas"></div><div class="line" id="peaks"></div></article>
-<article class="card plot"><div class="line"><h2>Объём трафика</h2><div class="group" id="periods"></div></div><div id="volume" class="canvas"></div><div id="amount"></div></article>
-<div class="line"><small>Статистика хранится на этом компьютере</small><button class="danger" id="reset">Сбросить статистику</button></div>
+<article class="card plot"><div class="line"><h2>Скорость</h2><div class="group" id="windows"></div></div><div class="figures" id="peaks"></div><div id="speed" class="canvas"></div></article>
+<article class="card plot"><div class="line"><h2 id="volumeHeading"></h2><div class="group" id="periods"></div></div>
+<div class="line"><div class="figures" id="amount"></div><div class="legend"></div></div><div id="volume" class="canvas"></div></article>
 </section>
 <section hidden id="applications">
 <div class="line tools"><div class="group" id="filters"></div><input id="search" type="search" placeholder="Поиск приложения" aria-label="Поиск приложения"></div>
@@ -33,20 +39,23 @@
 </section>
 <section hidden id="limits">
 <form id="limitsForm">
-<article class="card"><div class="line"><h2>Ограничение скорости</h2><button id="enable" type="button" class="primary">Включить</button></div>
-<p>Для всех приложений на компьютере</p>
-<div class="pair" id="rates"></div></article>
+<article class="card" id="speedControls">
+<div class="line"><div class="icon" data-icon="speed"></div><div class="grow"><h2>Скорость соединения</h2><small id="limitInfo"></small></div><button id="enable" type="button" class="primary">Включить</button></div>
+<div id="sliders"></div><div class="pair" id="rates"></div></article>
 <div class="pair" id="budgets"></div>
 <div class="card" id="pause"></div>
-<div class="line"><span id="limitInfo"></span><button class="primary">Сохранить лимиты</button></div>
 </form>
 </section>
 <section hidden id="settings">
-<article class="card" id="prefs"></article>
-<article class="card"><div class="line"><div><h2>Журнал приложения</h2><small>События Traffic Limit и диагностика</small></div><div class="actions"><button id="logs">Открыть папку</button><button id="export">Экспорт</button></div></div></article>
-<article class="card line"><div><h2>Traffic Limit</h2><small id="version"></small></div><button id="quit" class="danger">Завершить приложение</button></article>
+<article class="card" id="preferences">
+<div id="prefs"></div>
+<div class="line actionRow"><b class="grow">Журнал приложения</b><button id="logs" data-icon="folder">Папка с логами</button><button id="export" data-icon="save">Экспорт</button></div>
+<div class="line actionRow"><div class="grow"><b>Завершение приложения</b><small id="version"></small></div><button id="quit" data-icon="power">Завершить</button></div>
+<div class="line option"><div class="icon" style="--tone:var(--purple)" data-icon="palette"></div><div class="grow"><b>Тема оформления</b><small>Применяется немедленно и сохраняется</small></div><div class="group" id="theme"></div></div>
+</article>
 </section>
 </main>
+<div id="edges"></div>
 <dialog id="confirm"><h2>Сбросить статистику?</h2><p>История всех приложений, графики и счётчики будут очищены. Отменить это действие нельзя.</p><div class="actions"><button id="cancel">Отмена</button><button id="erase" class="danger">Сбросить</button></div></dialog>
 <div id="toast" role="status" hidden></div>
 <script>
