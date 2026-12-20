@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import '../models/traffic_models.dart';
 import '../services/settings_service.dart';
+import '../services/limit_validation.dart';
 import '../services/traffic_service.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
@@ -20,146 +22,300 @@ class LimitsPage extends StatefulWidget {
 class _LimitsPageState extends State<LimitsPage> {
   late double download;
   late double upload;
+  late final TextEditingController downloadController;
+  late final TextEditingController uploadController;
   bool applying = false;
+  bool enabled = false;
   @override
   void initState() {
     super.initState();
     download = widget.settings.downloadLimit;
     upload = widget.settings.uploadLimit;
+    downloadController = TextEditingController(text: download.toString());
+    uploadController = TextEditingController(text: upload.toString());
+    enabled = widget.settings.limitsEnabled;
   }
 
-  Future<void> apply() async {
+  @override
+  void didUpdateWidget(covariant LimitsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.settings.downloadLimit != download ||
+        widget.settings.uploadLimit != upload) {
+      download = widget.settings.downloadLimit;
+      upload = widget.settings.uploadLimit;
+      downloadController.text = download.toString();
+      uploadController.text = upload.toString();
+    }
+    enabled = widget.settings.limitsEnabled;
+  }
+
+  @override
+  void dispose() {
+    downloadController.dispose();
+    uploadController.dispose();
+    super.dispose();
+  }
+
+  double? _readLimit(TextEditingController controller) =>
+      parseLimit(controller.text);
+
+  void _persist({bool? switchEnabled}) {
+    final enteredDownload = _readLimit(downloadController);
+    final enteredUpload = _readLimit(uploadController);
+    if (enteredDownload == null || enteredUpload == null) return;
+    download = enteredDownload;
+    upload = enteredUpload;
+    widget.onChanged(widget.settings.copyWith(
+        limitsEnabled: switchEnabled ?? enabled,
+        downloadLimit: download,
+        uploadLimit: upload));
+  }
+
+  Future<void> _applyAndPersist({bool? switchEnabled}) async {
+    final nextEnabled = switchEnabled ?? enabled;
+    final enteredDownload = _readLimit(downloadController);
+    final enteredUpload = _readLimit(uploadController);
+    if (enteredDownload == null || enteredUpload == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text(
+                'Введите положительные значения от 0.1 до 500000 Мбит/с.')));
+      }
+      return;
+    }
+    download = enteredDownload;
+    upload = enteredUpload;
     setState(() => applying = true);
-    final available = await widget.traffic.applyLimit(download, upload);
-    widget.onChanged(
-        widget.settings.copyWith(downloadLimit: download, uploadLimit: upload));
+    final available =
+        await widget.traffic.setLimitsEnabled(nextEnabled, download, upload);
+    if (available) {
+      widget.onChanged(widget.settings.copyWith(
+          limitsEnabled: nextEnabled,
+          downloadLimit: download,
+          uploadLimit: upload));
+    } else {
+      setState(() => enabled = false);
+    }
     if (mounted) {
       setState(() => applying = false);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(available
-              ? 'Ограничение применено к службе.'
-              : 'Ограничение не применено: требуется подписанный WinDivert-драйвер и права администратора.')));
+              ? (nextEnabled
+                  ? 'Ограничения включены.'
+                  : 'Ограничения отключены.')
+              : 'Не удалось изменить состояние: нужна служба и подписанный WinDivert-драйвер.')));
     }
   }
 
+  Future<void> toggle(bool value) async {
+    setState(() => enabled = value);
+    await _applyAndPersist(switchEnabled: value);
+  }
+
   @override
-  Widget build(BuildContext context) => PageShell(
-      title: 'Ограничения',
-      child: Column(children: [
-        SectionCard(
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Скорость соединения',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-          const SizedBox(height: 18),
-          _speed(
-              'Входящая скорость',
-              download,
-              AppColors.green,
-              (v) => setState(() => download = v),
-              Icons.arrow_downward_rounded),
-          const SizedBox(height: 12),
-          _speed('Исходящая скорость', upload, AppColors.red,
-              (v) => setState(() => upload = v), Icons.arrow_upward_rounded),
-          const SizedBox(height: 10),
-          Align(
-              alignment: Alignment.centerRight,
-              child: FilledButton.icon(
-                  onPressed: applying ? null : apply,
-                  icon: applying
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.check_rounded),
-                  label:
-                      Text(applying ? 'Применение…' : 'Применить ограничения')))
-        ])),
-        const SizedBox(height: 18),
-        Row(children: [
-          Expanded(
-              child: _limitCard(
-                  'Дневной лимит',
-                  widget.settings.dailyLimit,
-                  (v) => widget
-                      .onChanged(widget.settings.copyWith(dailyLimit: v)))),
-          const SizedBox(width: 16),
-          Expanded(
-              child: _limitCard(
-                  'Месячный лимит',
-                  widget.settings.monthlyLimit,
-                  (v) => widget
-                      .onChanged(widget.settings.copyWith(monthlyLimit: v))))
-        ]),
-        const SizedBox(height: 18),
-        SectionCard(
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Расписание ограничений',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+  Widget build(BuildContext context) {
+    final palette = Palette.of(context);
+    return PageShell(
+        title: 'Ограничения',
+        subtitle: 'Скорость канала и лимиты объёма трафика',
+        action: LivePill(
+            active: enabled,
+            label: enabled ? 'ЛИМИТ ВКЛЮЧЁН' : 'ЛИМИТ ВЫКЛЮЧЕН'),
+        child: SingleChildScrollView(
+            child: Column(children: [
+          GlassCard(
+              accent: enabled ? AppColors.amber : AppColors.blue,
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(children: [
+                      IconBadge(
+                          icon: Icons.speed_rounded,
+                          color: enabled ? AppColors.amber : AppColors.blue),
+                      const SizedBox(width: 14),
+                      Expanded(
+                          child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                            const Text('Скорость соединения',
+                                style: TextStyle(
+                                    fontSize: 16, fontWeight: FontWeight.w700)),
+                            Text(
+                                enabled
+                                    ? 'Применяется ко всему трафику через WinDivert'
+                                    : 'Ограничение не действует',
+                                style: TextStyle(
+                                    color: palette.muted, fontSize: 12)),
+                          ])),
+                      FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                              backgroundColor:
+                                  enabled ? AppColors.red : AppColors.blue),
+                          onPressed: applying ? null : () => toggle(!enabled),
+                          icon: applying
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                      strokeWidth: 2, color: Colors.white))
+                              : Icon(enabled
+                                  ? Icons.pause_circle_outline_rounded
+                                  : Icons.play_circle_outline_rounded),
+                          label: Text(enabled ? 'Отключить' : 'Включить')),
+                    ]),
+                    const SizedBox(height: 22),
+                    _speed('Входящая', download, AppColors.download, (v) {
+                      setState(() {
+                        download = v;
+                        downloadController.text = v.toStringAsFixed(1);
+                      });
+                      _persist();
+                    }, Icons.south_rounded),
+                    const SizedBox(height: 8),
+                    _speed('Исходящая', upload, AppColors.upload, (v) {
+                      setState(() {
+                        upload = v;
+                        uploadController.text = v.toStringAsFixed(1);
+                      });
+                      _persist();
+                    }, Icons.north_rounded),
+                    const SizedBox(height: 14),
+                    Row(children: [
+                      Expanded(
+                          child: _manualLimit(
+                              'Входящая, Мбит/с',
+                              downloadController,
+                              (value) => setState(() => download = value))),
+                      const SizedBox(width: 16),
+                      Expanded(
+                          child: _manualLimit(
+                              'Исходящая, Мбит/с',
+                              uploadController,
+                              (value) => setState(() => upload = value))),
+                    ]),
+                  ])),
           const SizedBox(height: 16),
-          Wrap(spacing: 10, children: [
-            _chip('Пн–Чт · 09:00–18:00'),
-            _chip('Ночной режим · 23:00–07:00'),
-            ActionChip(
-                label: const Text('+ Добавить'),
-                onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                        content: Text(
-                            'Создание расписания будет доступно после установки службы.'))))
-          ])
-        ])),
-        const SizedBox(height: 18),
-        SectionCard(
-            child: ToggleRow(
-                title: 'Автопауза при достижении лимита',
-                description:
-                    'Полностью останавливать трафик при исчерпании лимита',
-                value: false,
-                onChanged: (_) {}))
-      ]));
+          Row(children: [
+            Expanded(
+                child: _limitCard(
+                    'Дневной лимит',
+                    widget.settings.dailyLimit,
+                    widget.traffic.today.total,
+                    Icons.today_rounded,
+                    (v) => widget
+                        .onChanged(widget.settings.copyWith(dailyLimit: v)))),
+            const SizedBox(width: 16),
+            Expanded(
+                child: _limitCard(
+                    'Месячный лимит',
+                    widget.settings.monthlyLimit,
+                    widget.traffic.month.total,
+                    Icons.calendar_month_rounded,
+                    (v) => widget
+                        .onChanged(widget.settings.copyWith(monthlyLimit: v))))
+          ]),
+          const SizedBox(height: 16),
+          GlassCard(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+              child: ToggleRow(
+                  icon: Icons.pause_rounded,
+                  title: 'Автопауза при достижении лимита',
+                  description:
+                      'Остановить ограничение при достижении месячного лимита',
+                  value: widget.settings.autoPauseAtLimit,
+                  onChanged: (value) => widget.onChanged(
+                      widget.settings.copyWith(autoPauseAtLimit: value))))
+        ])));
+  }
+
   Widget _speed(String title, double value, Color color,
           ValueChanged<double> onChanged, IconData icon) =>
       Row(children: [
-        Icon(icon, color: color),
+        IconBadge(icon: icon, color: color),
         const SizedBox(width: 12),
         SizedBox(
-            width: 150,
+            width: 96,
             child: Text(title,
-                style: const TextStyle(fontWeight: FontWeight.w600))),
+                style: const TextStyle(fontWeight: FontWeight.w700))),
         Expanded(
-            child: Slider(
-                value: value,
-                min: 0.1,
-                max: 100,
-                divisions: 999,
-                onChanged: onChanged)),
+            child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                    activeTrackColor: color,
+                    overlayColor: color.withValues(alpha: .18)),
+                child: Slider(
+                    value: value.clamp(0.1, 500),
+                    min: 0.1,
+                    max: 500,
+                    divisions: 999,
+                    onChanged: onChanged,
+                    onChangeEnd: (_) {
+                      if (enabled) _applyAndPersist();
+                    }))),
         SizedBox(
-            width: 92,
+            width: 110,
             child: Text('${value.toStringAsFixed(1)} Мбит/с',
-                style: TextStyle(color: color, fontWeight: FontWeight.w700)))
+                textAlign: TextAlign.right,
+                style: TextStyle(
+                    color: color,
+                    fontWeight: FontWeight.w800,
+                    fontFeatures: const [FontFeature.tabularFigures()])))
       ]);
-  Widget _limitCard(
-          String title, double value, ValueChanged<double> onChange) =>
-      SectionCard(
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(title,
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-        const SizedBox(height: 16),
-        Text('${value.toStringAsFixed(0)} ГБ',
-            style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800)),
-        Slider(
-            value: value.clamp(1, 100),
-            min: 1,
-            max: 100,
-            divisions: 99,
-            onChanged: onChange)
-      ]));
-  Widget _chip(String text) => Chip(
-      label: Text(text,
-          style: const TextStyle(
-              color: AppColors.cyan, fontWeight: FontWeight.w600)),
-      backgroundColor: AppColors.cyan.withOpacity(.08),
-      side: BorderSide(color: AppColors.cyan.withOpacity(.35)));
+
+  Widget _manualLimit(String label, TextEditingController controller,
+          ValueChanged<double> onChanged) =>
+      TextField(
+          controller: controller,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: InputDecoration(labelText: label, suffixText: 'Мбит/с'),
+          onChanged: (text) {
+            final value = parseLimit(text);
+            if (value != null) {
+              onChanged(value);
+              _persist();
+            }
+          });
+
+  Widget _limitCard(String title, double limitGb, double usedMb, IconData icon,
+      ValueChanged<double> onChange) {
+    final palette = Palette.of(context);
+    final ratio =
+        limitGb <= 0 ? 0.0 : (usedMb / (limitGb * 1024)).clamp(0.0, 1.0);
+    final color = ratio >= 1
+        ? AppColors.red
+        : ratio >= .8
+            ? AppColors.amber
+            : AppColors.green;
+    return GlassCard(
+        accent: color,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            IconBadge(icon: icon, color: color),
+            const SizedBox(width: 12),
+            Expanded(
+                child: Text(title,
+                    style: const TextStyle(
+                        fontSize: 15, fontWeight: FontWeight.w700))),
+            Text('${limitGb.toStringAsFixed(0)} ГБ',
+                style:
+                    const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+          ]),
+          const SizedBox(height: 14),
+          ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                  value: ratio,
+                  minHeight: 8,
+                  backgroundColor: palette.cardHigh,
+                  valueColor: AlwaysStoppedAnimation(color))),
+          const SizedBox(height: 8),
+          Text('Использовано ${formatData(usedMb)} · ${(ratio * 100).round()}%',
+              style: TextStyle(color: palette.muted, fontSize: 12)),
+          Slider(
+              value: limitGb.clamp(1, 100),
+              min: 1,
+              max: 100,
+              divisions: 99,
+              onChanged: onChange)
+        ]));
+  }
 }
